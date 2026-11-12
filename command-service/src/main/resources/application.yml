@@ -1,0 +1,33 @@
+server:
+  port: ${SERVER_PORT:8081}
+
+spring:
+  application:
+    name: command-service
+
+app:
+  aws:
+    dynamodb:
+      endpoint: ${AWS_ENDPOINT_URL:http://localhost:4566}
+      region: ${AWS_REGION:us-east-1}
+      access-key: ${AWS_ACCESS_KEY_ID:test}
+      secret-key: ${AWS_SECRET_ACCESS_KEY:test}
+      state-table-name: ${DYNAMODB_STATE_TABLE:pix-authorizations-state}
+      events-table-name: ${DYNAMODB_EVENTS_TABLE:pix-authorization-events}
+
+pix:
+  jobs:
+    expiration:
+      enabled: ${EXPIRATION_JOB_ENABLED:true}
+      fixed-delay-ms: ${EXPIRATION_JOB_FIXED_DELAY_MS:30000}
+      batch-size: ${EXPIRATION_JOB_BATCH_SIZE:50}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+

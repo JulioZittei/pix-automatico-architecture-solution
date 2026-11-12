@@ -1,0 +1,1444 @@
+{
+  "info": {
+    "_postman_id": "d8f29e40-7a1c-4c9b-9f12-8b3d6e2a1099",
+    "name": "Pix Automático — PSP Pagador (CQRS + Outbox)",
+    "description": "Collection completa para testes manuais e automatizados (Collection Runner) da arquitetura Pix Automático (PSP Pagador).\n\n### Como usar\n1. Suba o ambiente local com `docker compose up --build -d`.\n2. Importe este arquivo no Postman.\n3. Execute as pastas na ordem (`00` a `06`). Os **Pre-request Scripts** geram automaticamente `recurrenceId`, `requestId`, datas futuras e `Idempotency-Key`, salvando os IDs nas variáveis da Collection para encadear as chamadas seguintes sem copiar/colar manualmente.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Atualiza automaticamente uma data futura (hoje + 15 dias em UTC) para firstCollectionDate",
+          "const future = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000);",
+          "const isoDate = future.toISOString().slice(0, 10);",
+          "pm.collectionVariables.set('firstCollectionDate', isoDate);"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "apiUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "commandUrl",
+      "value": "http://localhost:8081",
+      "type": "string"
+    },
+    {
+      "key": "queryUrl",
+      "value": "http://localhost:8082",
+      "type": "string"
+    },
+    {
+      "key": "simulatorUrl",
+      "value": "http://localhost:8090",
+      "type": "string"
+    },
+    {
+      "key": "payerDocument",
+      "value": "52998224725",
+      "type": "string"
+    },
+    {
+      "key": "creditorDocument",
+      "value": "11222333000181",
+      "type": "string"
+    },
+    {
+      "key": "debtorDocument",
+      "value": "11144477735",
+      "type": "string"
+    },
+    {
+      "key": "firstCollectionDate",
+      "value": "2026-12-15",
+      "type": "string"
+    },
+    {
+      "key": "j1RecurrenceId",
+      "value": "RR1234567820261101ABCDEFGHIJK",
+      "type": "string"
+    },
+    {
+      "key": "j1RequestId",
+      "value": "SC1234567820261101ABCDEFGHIJK",
+      "type": "string"
+    },
+    {
+      "key": "j1RejectRecurrenceId",
+      "value": "RR1234567820261101REJ00000001",
+      "type": "string"
+    },
+    {
+      "key": "j1ExpireRecurrenceId",
+      "value": "RR1234567820261101EXP00000001",
+      "type": "string"
+    },
+    {
+      "key": "shortExpiresAt",
+      "value": "2026-11-01T12:00:00.000Z",
+      "type": "string"
+    },
+    {
+      "key": "j2RecurrenceId",
+      "value": "RR1234567820261101J2QR0000001",
+      "type": "string"
+    },
+    {
+      "key": "j2ScanIdempotencyKey",
+      "value": "idem-j2-scan-initial",
+      "type": "string"
+    },
+    {
+      "key": "j3RecurrenceId",
+      "value": "RR1234567820261101J3QR0000001",
+      "type": "string"
+    },
+    {
+      "key": "j4RecurrenceId",
+      "value": "RR1234567820261101J4QR0000001",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "00 - Healthchecks",
+      "item": [
+        {
+          "name": "00.1 Health - authorization-api (:8080)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Serviço UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{apiUrl}}/actuator/health",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "health"
+              ]
+            }
+          }
+        },
+        {
+          "name": "00.2 Health - command-service (:8081)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{commandUrl}}/actuator/health",
+              "host": [
+                "{{commandUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "health"
+              ]
+            }
+          }
+        },
+        {
+          "name": "00.3 Health - query-service (:8082)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{queryUrl}}/actuator/health",
+              "host": [
+                "{{queryUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "health"
+              ]
+            }
+          }
+        },
+        {
+          "name": "00.4 Health - receiver-simulator (:8090)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Simulador UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{simulatorUrl}}/health",
+              "host": [
+                "{{simulatorUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "01 - Jornada 1 (Solicitação Assíncrona SQS -> Confirmação + Auto-Ack)",
+      "item": [
+        {
+          "name": "01.1 [Simulador SQS] Enviar Solicitação de Autorização (J1)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';",
+                  "const rand = (n) => Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');",
+                  "const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');",
+                  "pm.collectionVariables.set('j1RecurrenceId', `RR12345678${today}${rand(11)}`);",
+                  "pm.collectionVariables.set('j1RequestId', `SC12345678${today}${rand(11)}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Estímulo SQS publicado (201 Created)', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recurrenceId\": \"{{j1RecurrenceId}}\",\n  \"requestId\": \"{{j1RequestId}}\",\n  \"amount\": 119.90,\n  \"description\": \"Assinatura Streaming Ultra\"\n}"
+            },
+            "url": {
+              "raw": "{{simulatorUrl}}/simulator/stimuli/authorization-request",
+              "host": [
+                "{{simulatorUrl}}"
+              ],
+              "path": [
+                "simulator",
+                "stimuli",
+                "authorization-request"
+              ]
+            },
+            "description": "Publica uma Solicitação de Autorização na fila `authorization-request-inbound` simulando o PSP Recebedor. Aguarde ~1 segundo antes da próxima consulta para o consumo assíncrono via SQS."
+          }
+        },
+        {
+          "name": "01.2 Listar Autorizações PENDING do Pagador",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Retorna lista JSON', () => pm.expect(pm.response.json()).to.be.an('array'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{apiUrl}}/v1/payers/{{payerDocument}}/authorizations?status=PENDING",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payers",
+                "{{payerDocument}}",
+                "authorizations"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "PENDING"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "01.3 Consultar Detalhes da Autorização J1 (PENDING)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Status inicial é PENDING e journey = 1', () => {",
+                  "  pm.expect(body.status).to.eql('PENDING');",
+                  "  pm.expect(body.journey).to.eql(1);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j1RecurrenceId}}",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j1RecurrenceId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "01.4 Confirmar Autorização J1 (journey=1 -> 200 OK)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Transicionou para CONFIRMED (CFDB)', () => {",
+                  "  pm.expect(body.status).to.eql('CONFIRMED');",
+                  "  pm.expect(body.mandateStatus).to.eql('CFDB');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-j1-confirm-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 1,\n  \"payerMunicipalityCode\": \"3550308\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j1RecurrenceId}}/confirm",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j1RecurrenceId}}",
+                "confirm"
+              ]
+            }
+          }
+        },
+        {
+          "name": "01.5 Consultar J1 após Auto-Ack do Recebedor (ACKNOWLEDGED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Status permanece CONFIRMED', () => pm.expect(pm.response.json().status).to.eql('CONFIRMED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j1RecurrenceId}}",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j1RecurrenceId}}"
+              ]
+            },
+            "description": "Aguarde ~2-3 segundos após o passo `01.4` para que o `dispatcher-lambda` envie a confirmação ao SQS outbound e o `receiver-simulator` devolva o Auto-Ack (`receiverAckStatus = ACKNOWLEDGED`)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Jornada 1 (Rejeição pelo Pagador AP13 / AP14)",
+      "item": [
+        {
+          "name": "02.1 [Simulador SQS] Enviar Solicitação para Rejeição (J1)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';",
+                  "const rand = (n) => Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');",
+                  "const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');",
+                  "pm.collectionVariables.set('j1RejectRecurrenceId', `RR12345678${today}${rand(11)}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Estímulo SQS publicado (201 Created)', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recurrenceId\": \"{{j1RejectRecurrenceId}}\",\n  \"amount\": 299.90,\n  \"description\": \"Cobrança Não Reconhecida\"\n}"
+            },
+            "url": {
+              "raw": "{{simulatorUrl}}/simulator/stimuli/authorization-request",
+              "host": [
+                "{{simulatorUrl}}"
+              ],
+              "path": [
+                "simulator",
+                "stimuli",
+                "authorization-request"
+              ]
+            },
+            "description": "Aguarde ~1 segundo antes de executar o passo `02.2` para que a mensagem SQS seja persistida como `PENDING`."
+          }
+        },
+        {
+          "name": "02.2 Rejeitar Solicitação J1 (journey=1, AP13 -> 200 OK)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Transicionou para REJECTED com AP13', () => {",
+                  "  pm.expect(body.status).to.eql('REJECTED');",
+                  "  pm.expect(body.rejectionReason).to.eql('AP13');",
+                  "  pm.expect(body.accepted).to.eql(false);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-j1-reject-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 1,\n  \"rejectionReason\": \"AP13\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j1RejectRecurrenceId}}/reject",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j1RejectRecurrenceId}}",
+                "reject"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Jornada 2 (QR Code: Leitura, Idempotência, Releitura e Confirmação)",
+      "item": [
+        {
+          "name": "03.1 1ª Leitura de QR Code (journey=2 -> 201 Created)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';",
+                  "const rand = (n) => Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');",
+                  "const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');",
+                  "pm.collectionVariables.set('j2RecurrenceId', `RR12345678${today}${rand(11)}`);",
+                  "pm.collectionVariables.set('j2ScanIdempotencyKey', `idem-j2-scan1-${rand(10)}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('X-Idempotent-Replay é false', () => pm.expect(pm.response.headers.get('X-Idempotent-Replay')).to.eql('false'));",
+                  "pm.test('Status inicial é PENDING', () => pm.expect(pm.response.json().status).to.eql('PENDING'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{j2ScanIdempotencyKey}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 2,\n  \"recurrenceId\": \"{{j2RecurrenceId}}\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"amount\": 49.90,\n  \"creditor\": {\n    \"name\": \"Academia Fit S.A.\",\n    \"document\": \"{{creditorDocument}}\",\n    \"ispb\": \"12345678\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\",\n    \"ispb\": \"87654321\"\n  },\n  \"contractNumber\": \"CT-J2-001\",\n  \"description\": \"Plano Básico\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "03.2 Retry Idempotente (mesma Idempotency-Key + mesmo payload -> 201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('Header X-Idempotent-Replay é true', () => pm.expect(pm.response.headers.get('X-Idempotent-Replay')).to.eql('true'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{j2ScanIdempotencyKey}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 2,\n  \"recurrenceId\": \"{{j2RecurrenceId}}\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"amount\": 49.90,\n  \"creditor\": {\n    \"name\": \"Academia Fit S.A.\",\n    \"document\": \"{{creditorDocument}}\",\n    \"ispb\": \"12345678\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\",\n    \"ispb\": \"87654321\"\n  },\n  \"contractNumber\": \"CT-J2-001\",\n  \"description\": \"Plano Básico\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "03.3 Conflito de Hash (mesma Idempotency-Key + payload divergente -> 422)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 422 Unprocessable Content', () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{j2ScanIdempotencyKey}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 2,\n  \"recurrenceId\": \"{{j2RecurrenceId}}\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"amount\": 99.90,\n  \"creditor\": {\n    \"name\": \"Academia Fit S.A.\",\n    \"document\": \"{{creditorDocument}}\",\n    \"ispb\": \"12345678\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\",\n    \"ispb\": \"87654321\"\n  },\n  \"contractNumber\": \"CT-J2-001\",\n  \"description\": \"Plano Divergente\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "03.4 Releitura de QR Code enquanto PENDING (atualiza valor -> 201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 201 Created', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-j2-rescan-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 2,\n  \"recurrenceId\": \"{{j2RecurrenceId}}\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"amount\": 79.90,\n  \"creditor\": {\n    \"name\": \"Academia Fit S.A.\",\n    \"document\": \"{{creditorDocument}}\",\n    \"ispb\": \"12345678\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\",\n    \"ispb\": \"87654321\"\n  },\n  \"contractNumber\": \"CT-J2-001\",\n  \"description\": \"Plano Gold\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "03.5 Consultar Detalhes J2 (verifica valor atualizado para 79.90)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Valor foi atualizado para 79.90', () => pm.expect(pm.response.json().amount).to.eql(79.9));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j2RecurrenceId}}",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j2RecurrenceId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "03.6 Confirmar Autorização J2 (journey=2 -> 200 OK)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Status é CONFIRMED', () => pm.expect(pm.response.json().status).to.eql('CONFIRMED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-j2-confirm-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 2,\n  \"payerMunicipalityCode\": \"3550308\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j2RecurrenceId}}/confirm",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j2RecurrenceId}}",
+                "confirm"
+              ]
+            }
+          }
+        },
+        {
+          "name": "03.7 Bloqueio de Releitura após CONFIRMED (409 Conflict)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 409 Conflict', () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-j2-after-confirm-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 2,\n  \"recurrenceId\": \"{{j2RecurrenceId}}\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"amount\": 99.90,\n  \"creditor\": {\n    \"name\": \"Academia Fit S.A.\",\n    \"document\": \"{{creditorDocument}}\",\n    \"ispb\": \"12345678\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\",\n    \"ispb\": \"87654321\"\n  },\n  \"contractNumber\": \"CT-J2-001\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Jornadas 3 e 4 (QR Code Unificado)",
+      "item": [
+        {
+          "name": "04.1 Leitura de QR Code Jornada 3 (journey=3 -> 201 Created)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';",
+                  "const rand = (n) => Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');",
+                  "const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');",
+                  "pm.collectionVariables.set('j3RecurrenceId', `RR12345678${today}${rand(11)}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('Journey é 3', () => pm.expect(pm.response.json().journey).to.eql(3));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-j3-scan-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 3,\n  \"recurrenceId\": \"{{j3RecurrenceId}}\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"amount\": 64.90,\n  \"creditor\": {\n    \"name\": \"Concessionária Energia S.A.\",\n    \"document\": \"{{creditorDocument}}\",\n    \"ispb\": \"12345678\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\",\n    \"ispb\": \"87654321\"\n  },\n  \"contractNumber\": \"CT-J3-ENERGIA\",\n  \"description\": \"Fatura Mensal\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "04.2 Confirmar Autorização Jornada 3 (journey=3 -> 200 OK)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Status é CONFIRMED', () => pm.expect(pm.response.json().status).to.eql('CONFIRMED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-j3-confirm-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 3,\n  \"payerMunicipalityCode\": \"3304557\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j3RecurrenceId}}/confirm",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j3RecurrenceId}}",
+                "confirm"
+              ]
+            }
+          }
+        },
+        {
+          "name": "04.3 Leitura de QR Code Jornada 4 (journey=4, piso máximo -> 201)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';",
+                  "const rand = (n) => Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');",
+                  "const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');",
+                  "pm.collectionVariables.set('j4RecurrenceId', `RR12345678${today}${rand(11)}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('Journey é 4', () => pm.expect(pm.response.json().journey).to.eql(4));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-j4-scan-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 4,\n  \"recurrenceId\": \"{{j4RecurrenceId}}\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"maximumAmountFloor\": 250.00,\n  \"creditor\": {\n    \"name\": \"Telecom Fibra S.A.\",\n    \"document\": \"{{creditorDocument}}\",\n    \"ispb\": \"12345678\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\",\n    \"ispb\": \"87654321\"\n  },\n  \"debtor\": {\n    \"name\": \"Dependente Titular\",\n    \"document\": \"{{debtorDocument}}\"\n  },\n  \"contractNumber\": \"CT-J4-TELECOM\",\n  \"description\": \"Plano Pós-Pago Variável\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "04.4 Confirmar Autorização Jornada 4 (journey=4 -> 200 OK)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Status é CONFIRMED', () => pm.expect(pm.response.json().status).to.eql('CONFIRMED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-j4-confirm-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"journey\": 4,\n  \"payerMunicipalityCode\": \"3550308\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j4RecurrenceId}}/confirm",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j4RecurrenceId}}",
+                "confirm"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - Cancelamentos (Pagador Idempotente 200/200/404/409 & Recebedor SQS)",
+      "item": [
+        {
+          "name": "05.1 Cancelar pelo Pagador — 1ª chamada (SLDB -> 200 OK)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Status transicionou para CANCELED', () => pm.expect(pm.response.json().status).to.eql('CANCELED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-cancel-payer-1-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cancellationReason\": \"SLDB\",\n  \"cancelerDocument\": \"{{payerDocument}}\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j1RecurrenceId}}/cancel",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j1RecurrenceId}}",
+                "cancel"
+              ]
+            }
+          }
+        },
+        {
+          "name": "05.2 Cancelar pelo Pagador — 2ª chamada em já CANCELED (Idempotente -> 200 OK)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK mesmo com nova Idempotency-Key', () => pm.response.to.have.status(200));",
+                  "pm.test('Status permanece CANCELED', () => pm.expect(pm.response.json().status).to.eql('CANCELED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-cancel-payer-2-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cancellationReason\": \"SLDB\",\n  \"cancelerDocument\": \"{{payerDocument}}\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j1RecurrenceId}}/cancel",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j1RecurrenceId}}",
+                "cancel"
+              ]
+            }
+          }
+        },
+        {
+          "name": "05.3 Cancelar Autorização Inexistente (404 Not Found)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 404 Not Found', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-cancel-missing-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cancellationReason\": \"SLDB\",\n  \"cancelerDocument\": \"{{payerDocument}}\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/RR1234567820260501MISSING0001/cancel",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "RR1234567820260501MISSING0001",
+                "cancel"
+              ]
+            }
+          }
+        },
+        {
+          "name": "05.4 Cancelar Autorização REJECTED (409 Conflict)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 409 Conflict', () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-cancel-rejected-{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cancellationReason\": \"SLDB\",\n  \"cancelerDocument\": \"{{payerDocument}}\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j1RejectRecurrenceId}}/cancel",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j1RejectRecurrenceId}}",
+                "cancel"
+              ]
+            }
+          }
+        },
+        {
+          "name": "05.5 [Simulador SQS] Cancelamento pelo Recebedor (SLCR em J3)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Estímulo de cancelamento publicado (201 Created)', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recurrenceId\": \"{{j3RecurrenceId}}\",\n  \"cancellationReason\": \"SLCR\"\n}"
+            },
+            "url": {
+              "raw": "{{simulatorUrl}}/simulator/stimuli/cancellation-request",
+              "host": [
+                "{{simulatorUrl}}"
+              ],
+              "path": [
+                "simulator",
+                "stimuli",
+                "cancellation-request"
+              ]
+            },
+            "description": "Aguarde ~1-2 segundos antes do passo `05.6` para o consumo assíncrono via `cancellation-request-inbound`."
+          }
+        },
+        {
+          "name": "05.6 Consultar Autorização J3 Cancelada pelo Recebedor",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Status é CANCELED com motivo SLCR', () => {",
+                  "  pm.expect(pm.response.json().status).to.eql('CANCELED');",
+                  "  pm.expect(pm.response.json().cancellationReason).to.eql('SLCR');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j3RecurrenceId}}",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j3RecurrenceId}}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 - Job Agendado de Expiração Automática & Mensagens Outbound",
+      "item": [
+        {
+          "name": "06.1 [Simulador SQS] Enviar Solicitação J1 com Expiração em 4s",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';",
+                  "const rand = (n) => Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');",
+                  "const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');",
+                  "pm.collectionVariables.set('j1ExpireRecurrenceId', `RR12345678${today}${rand(11)}`);",
+                  "pm.collectionVariables.set('shortExpiresAt', new Date(Date.now() + 4000).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Solicitação com expiração curta publicada (201 Created)', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recurrenceId\": \"{{j1ExpireRecurrenceId}}\",\n  \"requestExpiresAt\": \"{{shortExpiresAt}}\"\n}"
+            },
+            "url": {
+              "raw": "{{simulatorUrl}}/simulator/stimuli/authorization-request",
+              "host": [
+                "{{simulatorUrl}}"
+              ],
+              "path": [
+                "simulator",
+                "stimuli",
+                "authorization-request"
+              ]
+            },
+            "description": "Envia uma solicitação J1 que expira em 4 segundos. **Aguarde ~6 segundos** antes de chamar o passo `06.2` para que o `PendingAuthorizationExpirationScheduler` no `command-service` transicione automaticamente o status de `PENDING` para `EXPIRED`."
+          }
+        },
+        {
+          "name": "06.2 Consultar Autorização Expirada Automaticamente pelo Job (EXPIRED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Job agendado expirou a autorização (EXPIRED)', () => {",
+                  "  pm.expect(pm.response.json().status).to.eql('EXPIRED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{j1ExpireRecurrenceId}}",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{j1ExpireRecurrenceId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "06.3 Listar Todas as Autorizações do Pagador (sem filtro)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Retorna histórico do pagador', () => pm.expect(pm.response.json().length).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{apiUrl}}/v1/payers/{{payerDocument}}/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "payers",
+                "{{payerDocument}}",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "06.4 [Simulador SQS] Consultar Mensagens Outbound Recebidas pelo PSP Recebedor",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Mensagens outbound foram entregues pelo Dispatcher Lambda', () => {",
+                  "  pm.expect(pm.response.json().count).to.be.above(0);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{simulatorUrl}}/simulator/received-messages",
+              "host": [
+                "{{simulatorUrl}}"
+              ],
+              "path": [
+                "simulator",
+                "received-messages"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

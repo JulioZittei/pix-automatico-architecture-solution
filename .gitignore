@@ -1,0 +1,16 @@
+docs/
+.DS_Store
+target/
+build/
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.idea/
+.vscode/
+*.iml
+.localstack/
+volume/

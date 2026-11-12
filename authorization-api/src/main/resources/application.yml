@@ -1,0 +1,42 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: authorization-api
+  cloud:
+    aws:
+      endpoint: ${AWS_ENDPOINT_URL:http://localhost:4566}
+      region:
+        static: ${AWS_REGION:us-east-1}
+      credentials:
+        access-key: ${AWS_ACCESS_KEY_ID:test}
+        secret-key: ${AWS_SECRET_ACCESS_KEY:test}
+      sqs:
+        listener:
+          auto-startup: ${SQS_LISTENER_AUTO_STARTUP:true}
+          poll-timeout: 5s
+          max-delay-between-polls: 1s
+
+app:
+  services:
+    command-base-url: ${COMMAND_SERVICE_URL:http://localhost:8081}
+    query-base-url: ${QUERY_SERVICE_URL:http://localhost:8082}
+  sqs:
+    queues:
+      authorization-request-inbound: ${SQS_AUTH_REQUEST_INBOUND:authorization-request-inbound}
+      authorization-request-inbound-dlq: ${SQS_AUTH_REQUEST_INBOUND_DLQ:authorization-request-inbound-dlq}
+      cancellation-request-inbound: ${SQS_CANCEL_REQUEST_INBOUND:cancellation-request-inbound}
+      cancellation-request-inbound-dlq: ${SQS_CANCEL_REQUEST_INBOUND_DLQ:cancellation-request-inbound-dlq}
+      authorization-response-inbound: ${SQS_AUTH_RESPONSE_INBOUND:authorization-response-inbound}
+      authorization-response-inbound-dlq: ${SQS_AUTH_RESPONSE_INBOUND_DLQ:authorization-response-inbound-dlq}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+

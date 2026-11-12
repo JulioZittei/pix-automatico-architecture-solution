@@ -1,0 +1,25 @@
+server:
+  port: ${SERVER_PORT:8082}
+
+spring:
+  application:
+    name: query-service
+
+app:
+  aws:
+    dynamodb:
+      endpoint: ${AWS_ENDPOINT_URL:http://localhost:4566}
+      region: ${AWS_REGION:us-east-1}
+      access-key: ${AWS_ACCESS_KEY_ID:test}
+      secret-key: ${AWS_SECRET_ACCESS_KEY:test}
+      state-table-name: ${DYNAMODB_STATE_TABLE:pix-authorizations-state}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+

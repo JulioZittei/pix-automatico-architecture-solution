@@ -1,0 +1,1394 @@
+openapi: 3.0.3
+info:
+  title: Pix Automático — API de Autorização e Cancelamento (PSP Pagador)
+  version: 1.0.0
+  description: |
+    Especificação OpenAPI 3.0.3 da API REST pública do **PSP Pagador** para o ciclo de vida de **Autorização Recorrente (Consentimento) e Cancelamento do Pix Automático**.
+
+    ### Arquitetura e Características
+    - **CQRS Físico + Transactional Outbox**: O serviço `authorization-api` (`:8080`) expõe os endpoints públicos `/v1/...` e orquestra chamadas HTTP síncronas para o `command-service` (`:8081`) e o `query-service` (`:8082`).
+    - **Idempotência Forte (SHA-256)**: Todas as operações `POST` em `/v1/...` exigem o header `Idempotency-Key` (1 a 64 caracteres). Retentativas com a mesma chave e mesmo payload retornam o snapshot original com o header `X-Idempotent-Replay: true`. Reutilizar a mesma `Idempotency-Key` com payload diferente retorna `422 Unprocessable Content`.
+    - **Máquina de Estados e Ciência do Recebedor**:
+      - **Confirmação (`POST /v1/authorizations/{recurrenceId}/confirm`)**: Registra o evento `AUTHORIZATION_CONFIRMATION_SENT`, mantendo a autorização em `PENDING` enquanto despacha a resposta `CFDB` via Outbox/SQS para o PSP Recebedor. Após o aceite assíncrono do PSP Recebedor, o status avança para `CONFIRMED` (`AUTHORIZATION_CONFIRMED`).
+      - **Cancelamento pelo Pagador (`POST /v1/authorizations/{recurrenceId}/cancel`)**: Transiciona imediatamente para `CANCELED` (`AUTHORIZATION_CANCELED_BY_PAYER`) e envia o pedido de cancelamento ao PSP Recebedor. Chamadas subsequentes em uma autorização já `CANCELED` retornam `200 OK` de forma idempotente (`AUTHORIZATION_CANCEL_IDEMPOTENT_NOOP`).
+    - **Padrão de Erros**: **RFC 7807 (`application/problem+json`)** com suporte à lista de violações de campos (`violations`) em falhas de validação do corpo da requisição (`400 Bad Request`).
+  contact:
+    name: Arquitetura Pix Automático — AnyBank PSP Pagador
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+servers:
+  - url: http://localhost:8080
+    description: API Pública de Autorização — authorization-api (Local / Docker Compose)
+  - url: http://localhost:8090
+    description: Simulador do PSP Recebedor — receiver-simulator (Apoio a Testes E2E)
+
+tags:
+  - name: Consultas (Queries)
+    description: Consulta de detalhes por `recurrenceId` e listagem de autorizações por documento do pagador (`CPF`/`CNPJ`).
+  - name: Autorizações QR Code (Jornadas 2, 3 e 4)
+    description: Criação e atualização de autorizações `PENDING` originadas via leitura de QR Code (sem `requestId`).
+  - name: Decisão e Ciclo de Vida (Comandos)
+    description: Confirmação unificada (Jornadas 1 a 4), rejeição pelo pagador (Jornada 1) e cancelamento pelo pagador.
+  - name: Observabilidade
+    description: Verificação de saúde (`Actuator Health`) do serviço.
+  - name: Simulador PSP Recebedor (Apoio E2E)
+    description: Endpoints utilitários do `receiver-simulator` (`http://localhost:8090`) para injetar estímulos SQS inbound (Jornada 1 e Cancelamento do Recebedor) e inspecionar mensagens SQS outbound.
+
+paths:
+  /v1/payers/{payerDocument}/authorizations:
+    get:
+      tags:
+        - Consultas (Queries)
+      summary: Listar autorizações do pagador
+      description: |
+        Retorna a lista resumida de autorizações vinculadas ao `CPF` ou `CNPJ` do pagador, consultando o GSI `gsi-payer-status` no DynamoDB via `query-service`.
+        Permite filtrar opcionalmente pelo status da autorização (`PENDING`, `CONFIRMED`, `REJECTED`, `CANCELED`, `EXPIRED`).
+      operationId: listAuthorizationsByPayer
+      servers:
+        - url: http://localhost:8080
+      parameters:
+        - $ref: '#/components/parameters/PayerDocumentPath'
+        - $ref: '#/components/parameters/AuthorizationStatusQuery'
+      responses:
+        '200':
+          description: Lista de autorizações do pagador retornada com sucesso.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AuthorizationSummaryResponse'
+              examples:
+                listaPagador:
+                  summary: Lista contendo uma autorização CONFIRMED e uma PENDING
+                  value:
+                    - recurrenceId: RR1234567820260501ABCDEFGHIJK
+                      recurrenceUuid: a290b9a9-2437-3667-9c1d-4d0cb7305638
+                      journey: 2
+                      status: CONFIRMED
+                      frequency: MNTH
+                      firstCollectionDate: '2026-06-01'
+                      amount: 59.90
+                      creditorName: StreamPlus Entretenimento S.A.
+                      creditorDocument: '11222333000181'
+                      contractNumber: CT-2026-001
+                      updatedAt: '2026-05-01T12:05:00Z'
+                    - recurrenceId: RR1234567820260501ZYXWVUTSRQP
+                      recurrenceUuid: 4f8e1a2b-9c3d-3e4f-8a1b-2c3d4e5f6a7b
+                      journey: 1
+                      status: PENDING
+                      frequency: MNTH
+                      firstCollectionDate: '2026-06-15'
+                      amount: 89.90
+                      creditorName: Energia Solar Brasil S.A.
+                      creditorDocument: '11444777000161'
+                      contractNumber: CT-2026-002
+                      requestExpiresAt: '2026-05-11T12:00:00Z'
+                      updatedAt: '2026-05-01T11:30:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+
+  /v1/authorizations/{recurrenceId}:
+    get:
+      tags:
+        - Consultas (Queries)
+      summary: Consultar detalhes de uma autorização por recurrenceId
+      description: |
+        Retorna todos os atributos e metadados de auditoria de uma autorização recorrente através de leitura direta `GetItem` O(1) (`PK = recurrenceUuid`, `SK = recurrenceId`) no `query-service`.
+      operationId: getAuthorizationById
+      servers:
+        - url: http://localhost:8080
+      parameters:
+        - $ref: '#/components/parameters/RecurrenceIdPath'
+      responses:
+        '200':
+          description: Detalhes completos da autorização encontrados.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationDetailResponse'
+              examples:
+                autorizacaoConfirmada:
+                  summary: Autorização Jornada 1 confirmada
+                  value:
+                    recurrenceId: RR1234567820260501ABCDEFGHIJK
+                    recurrenceUuid: a290b9a9-2437-3667-9c1d-4d0cb7305638
+                    accountUuid: 8411f16a-66b1-3c39-a772-975d241c695a
+                    requestId: SC1234567820260501REQ00000001
+                    journey: 1
+                    status: CONFIRMED
+                    recurrenceType: RCUR
+                    frequency: MNTH
+                    firstCollectionDate: '2026-06-01'
+                    mandatory: false
+                    amount: 89.90
+                    creditor:
+                      name: StreamPlus Entretenimento S.A.
+                      document: '11222333000181'
+                      ispb: '12345678'
+                    payer:
+                      document: '52998224725'
+                      branch: '0001'
+                      accountNumber: '987654'
+                      ispb: '87654321'
+                    contractNumber: CT-2026-001
+                    description: Assinatura Mensal 4K
+                    payerMunicipalityCode: '3550308'
+                    recurrenceCreatedAt: '2026-05-01T12:00:00Z'
+                    requestCreatedAt: '2026-05-01T12:00:01Z'
+                    requestExpiresAt: '2026-05-11T12:00:00Z'
+                    updatedAt: '2026-05-01T12:02:15Z'
+                    authorizedAt: '2026-05-01T12:02:10Z'
+                    version: 3
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+
+  /v1/authorizations:
+    post:
+      tags:
+        - Autorizações QR Code (Jornadas 2, 3 e 4)
+      summary: Registrar ou atualizar leitura de QR Code (Jornadas 2, 3 e 4)
+      description: |
+        Registra uma autorização `PENDING` a partir da leitura de um QR Code nas **Jornadas 2, 3 ou 4** (fluxos sem `requestId`).
+        - Caso o `recurrenceId` ainda não exista, cria a autorização com status `PENDING` (`201 Created`).
+        - Caso o `recurrenceId` já exista e esteja com status `PENDING`, **atualiza** os dados da recorrência (`201 Created`) e grava o evento `AUTHORIZATION_QR_CODE_RESCANNED`.
+        - Caso o `recurrenceId` já esteja `CONFIRMED`, `REJECTED`, `CANCELED` ou `EXPIRED`, retorna `409 Conflict`.
+        - **Regra de Valor**: `amount` (valor fixo) e `maximumAmountFloor` (piso de valor máximo) são mutuamente exclusivos — informe no máximo um deles.
+      operationId: createOrUpdateQrCodeAuthorization
+      servers:
+        - url: http://localhost:8080
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QrCodeScanRequest'
+            examples:
+              jornada2ValorFixo:
+                summary: Jornada 2 — QR Code com valor fixo (amount)
+                value:
+                  journey: 2
+                  recurrenceId: RR1234567820260501ABCDEFGHIJK
+                  recurrenceType: RCUR
+                  frequency: MNTH
+                  firstCollectionDate: '2026-06-01'
+                  finalCollectionDate: '2027-06-01'
+                  amount: 59.90
+                  creditor:
+                    name: StreamPlus Entretenimento S.A.
+                    document: '11222333000181'
+                    ispb: '12345678'
+                  payer:
+                    document: '52998224725'
+                    branch: '0001'
+                    accountNumber: '987654'
+                    ispb: '87654321'
+                  contractNumber: CT-2026-001
+                  description: Plano Mensal
+              jornada3ValorVariavel:
+                summary: Jornada 3 — QR Code com piso de valor máximo (maximumAmountFloor) e devedor distinto
+                value:
+                  journey: 3
+                  recurrenceId: RR1234567820260501J3QR0000001
+                  recurrenceType: RCUR
+                  frequency: MNTH
+                  firstCollectionDate: '2026-06-10'
+                  maximumAmountFloor: 250.00
+                  creditor:
+                    name: Companhia Elétrica Nacional S.A.
+                    document: '11444777000161'
+                    ispb: '12345678'
+                  payer:
+                    document: '52998224725'
+                    branch: '0001'
+                    accountNumber: '987654'
+                    ispb: '87654321'
+                  debtor:
+                    name: Condomínio Residencial Parque Verde
+                    document: '11222333000181'
+                  contractNumber: INST-998877
+                  description: Conta de Energia Mensal
+              jornada4:
+                summary: Jornada 4 — QR Code de recorrência com oferta ao pagador
+                value:
+                  journey: 4
+                  recurrenceId: RR1234567820260501J4QR0000001
+                  recurrenceType: RCUR
+                  frequency: YEAR
+                  firstCollectionDate: '2026-07-01'
+                  amount: 399.90
+                  creditor:
+                    name: Seguradora Digital S.A.
+                    document: '11222333000181'
+                    ispb: '12345678'
+                  payer:
+                    document: '52998224725'
+                    branch: '0001'
+                    accountNumber: '987654'
+                    ispb: '87654321'
+                  contractNumber: APOLICE-2026-77
+                  description: Renovação Anual Seguro Auto
+      responses:
+        '201':
+          description: Leitura de QR Code registrada ou atualizada com sucesso (`PENDING`).
+          headers:
+            X-Idempotent-Replay:
+              $ref: '#/components/headers/XIdempotentReplay'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandResultResponse'
+              examples:
+                criadoPending:
+                  summary: Autorização QR Code criada/atualizada como PENDING
+                  value:
+                    recurrenceId: RR1234567820260501ABCDEFGHIJK
+                    recurrenceUuid: a290b9a9-2437-3667-9c1d-4d0cb7305638
+                    accountUuid: 8411f16a-66b1-3c39-a772-975d241c695a
+                    journey: 2
+                    status: PENDING
+                    updatedAt: '2026-05-01T12:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '409':
+          $ref: '#/components/responses/ConflictProblem'
+        '422':
+          $ref: '#/components/responses/IdempotencyConflictProblem'
+
+  /v1/authorizations/{recurrenceId}/confirm:
+    post:
+      tags:
+        - Decisão e Ciclo de Vida (Comandos)
+      summary: Confirmar autorização pendente (Jornadas 1, 2, 3 e 4)
+      description: |
+        Registra a confirmação (consentimento) do pagador para uma autorização atualmente em estado `PENDING` (unificando as **Jornadas 1, 2, 3 e 4**).
+        - Na confirmação do pagador, a autorização permanece em `PENDING` e registra o evento `AUTHORIZATION_CONFIRMATION_SENT` no Outbox, enviando a mensagem `AuthorizationResponse` (`accepted=true`, `mandateStatus=CFDB`) para a fila `authorization-response-outbound`.
+        - Quando o PSP Recebedor responde com aceite em `authorization-response-inbound`, o status muda para `CONFIRMED` (`AUTHORIZATION_CONFIRMED`). Se o recebedor rejeitar, muda para `REJECTED` (`AUTHORIZATION_REJECTED_BY_RECEIVER`).
+      operationId: confirmAuthorization
+      servers:
+        - url: http://localhost:8080
+      parameters:
+        - $ref: '#/components/parameters/RecurrenceIdPath'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmAuthorizationRequest'
+            examples:
+              confirmarJornada1:
+                summary: Confirmação de Solicitação da Jornada 1
+                value:
+                  journey: 1
+                  payerMunicipalityCode: '3550308'
+              confirmarJornada2:
+                summary: Efetivação de QR Code da Jornada 2
+                value:
+                  journey: 2
+                  payerMunicipalityCode: '3550308'
+      responses:
+        '200':
+          description: Confirmação do pagador registrada e mensagem `CFDB` enfileirada para o PSP Recebedor.
+          headers:
+            X-Idempotent-Replay:
+              $ref: '#/components/headers/XIdempotentReplay'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandResultResponse'
+              examples:
+                confirmacaoEnviada:
+                  summary: Confirmação enviada ao PSP Recebedor (aguardando aceite final)
+                  value:
+                    recurrenceId: RR1234567820260501ABCDEFGHIJK
+                    recurrenceUuid: a290b9a9-2437-3667-9c1d-4d0cb7305638
+                    accountUuid: 8411f16a-66b1-3c39-a772-975d241c695a
+                    journey: 1
+                    status: PENDING
+                    accepted: true
+                    mandateStatus: CFDB
+                    updatedAt: '2026-05-01T12:01:00Z'
+                    authorizedAt: '2026-05-01T12:01:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '409':
+          $ref: '#/components/responses/ConflictProblem'
+        '422':
+          $ref: '#/components/responses/IdempotencyConflictProblem'
+
+  /v1/authorizations/{recurrenceId}/reject:
+    post:
+      tags:
+        - Decisão e Ciclo de Vida (Comandos)
+      summary: Rejeitar solicitação de autorização (Jornada 1)
+      description: |
+        Permite ao pagador rejeitar explicitamente uma solicitação de autorização `PENDING` da **Jornada 1**.
+        - Motivos permitidos para rejeição pelo usuário pagador:
+          - `AP13`: Recorrência não reconhecida pelo usuário pagador.
+          - `AP14`: Usuário pagador optou por não autorizar a recorrência.
+        - Transiciona imediatamente o status para `REJECTED` (`AUTHORIZATION_REJECTED_BY_USER`) e publica `AuthorizationResponse` (`accepted=false`, `mandateStatus=PDNG`, `rejectionReason=AP13|AP14`) em `authorization-response-outbound`.
+      operationId: rejectAuthorization
+      servers:
+        - url: http://localhost:8080
+      parameters:
+        - $ref: '#/components/parameters/RecurrenceIdPath'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectAuthorizationRequest'
+            examples:
+              rejeicaoNaoReconhecida:
+                summary: Rejeição pelo pagador — Não reconhecida (AP13)
+                value:
+                  journey: 1
+                  rejectionReason: AP13
+              rejeicaoRecusada:
+                summary: Rejeição pelo pagador — Não autorizada (AP14)
+                value:
+                  journey: 1
+                  rejectionReason: AP14
+      responses:
+        '200':
+          description: Autorização rejeitada com sucesso (`REJECTED`).
+          headers:
+            X-Idempotent-Replay:
+              $ref: '#/components/headers/XIdempotentReplay'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandResultResponse'
+              examples:
+                rejeitada:
+                  summary: Autorização transicionada para REJECTED
+                  value:
+                    recurrenceId: RR1234567820260501ABCDEFGHIJK
+                    recurrenceUuid: a290b9a9-2437-3667-9c1d-4d0cb7305638
+                    accountUuid: 8411f16a-66b1-3c39-a772-975d241c695a
+                    requestId: SC1234567820260501REQ00000001
+                    journey: 1
+                    status: REJECTED
+                    accepted: false
+                    mandateStatus: PDNG
+                    rejectionReason: AP13
+                    updatedAt: '2026-05-01T12:03:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '409':
+          $ref: '#/components/responses/ConflictProblem'
+        '422':
+          $ref: '#/components/responses/IdempotencyConflictProblem'
+
+  /v1/authorizations/{recurrenceId}/cancel:
+    post:
+      tags:
+        - Decisão e Ciclo de Vida (Comandos)
+      summary: Cancelar autorização pelo pagador
+      description: |
+        Cancela uma autorização `PENDING` ou `CONFIRMED` a pedido do pagador/PSP Pagador.
+        - **Comportamento Idempotente**:
+          - Se a autorização estiver `PENDING` ou `CONFIRMED`, transiciona imediatamente para `CANCELED` (`AUTHORIZATION_CANCELED_BY_PAYER`), retorna `200 OK` e publica o pedido de cancelamento em `cancellation-request-outbound`.
+          - Se a autorização **já estiver `CANCELED`** (mesmo com uma nova `Idempotency-Key`), retorna `200 OK` de forma idempotente e registra `AUTHORIZATION_CANCEL_IDEMPOTENT_NOOP` na trilha de auditoria sem reenviar mensagem SQS duplicada.
+          - Se a autorização não existir, retorna `404 Not Found`.
+          - Se a autorização estiver `REJECTED` ou `EXPIRED`, retorna `409 Conflict`.
+        - É obrigatório informar o documento do solicitante via `cancelerDocument` ou via objeto aninhado `canceler.document`.
+      operationId: cancelAuthorizationByPayer
+      servers:
+        - url: http://localhost:8080
+      parameters:
+        - $ref: '#/components/parameters/RecurrenceIdPath'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelAuthorizationRequest'
+            examples:
+              cancelamentoDireto:
+                summary: Cancelamento solicitado pelo pagador (SLDB) com cancelerDocument
+                value:
+                  cancellationReason: SLDB
+                  cancelerDocument: '52998224725'
+              cancelamentoObjetoAninhado:
+                summary: Cancelamento solicitado pelo pagador com objeto canceler
+                value:
+                  cancellationReason: SLDB
+                  canceler:
+                    document: '52998224725'
+      responses:
+        '200':
+          description: Autorização cancelada com sucesso (`CANCELED`) ou já se encontrava `CANCELED`.
+          headers:
+            X-Idempotent-Replay:
+              $ref: '#/components/headers/XIdempotentReplay'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandResultResponse'
+              examples:
+                cancelada:
+                  summary: Autorização em estado CANCELED
+                  value:
+                    recurrenceId: RR1234567820260501ABCDEFGHIJK
+                    recurrenceUuid: a290b9a9-2437-3667-9c1d-4d0cb7305638
+                    accountUuid: 8411f16a-66b1-3c39-a772-975d241c695a
+                    journey: 1
+                    status: CANCELED
+                    accepted: true
+                    mandateStatus: CCLD
+                    cancellationReason: SLDB
+                    updatedAt: '2026-05-01T12:10:00Z'
+                    authorizedAt: '2026-05-01T12:02:10Z'
+                    canceledAt: '2026-05-01T12:10:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '409':
+          $ref: '#/components/responses/ConflictProblem'
+        '422':
+          $ref: '#/components/responses/IdempotencyConflictProblem'
+
+  /actuator/health:
+    get:
+      tags:
+        - Observabilidade
+      summary: Healthcheck da API de Autorização
+      description: Verifica o estado de saúde do `authorization-api` via Spring Boot Actuator.
+      operationId: getActuatorHealth
+      servers:
+        - url: http://localhost:8080
+      responses:
+        '200':
+          description: Serviço operacional (`UP`).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    example: UP
+
+  /simulator/stimuli/authorization-request:
+    post:
+      tags:
+        - Simulador PSP Recebedor (Apoio E2E)
+      summary: '[Simulador :8090] Injetar Solicitação de Autorização (Jornada 1) via SQS Inbound'
+      description: |
+        Endpoint do `receiver-simulator` (`http://localhost:8090`) que publica uma mensagem `AuthorizationRequest` na fila SQS `authorization-request-inbound` consumida pelo `authorization-api`.
+        Qualquer campo omitido no JSON é preenchido automaticamente pelo simulador com valores válidos de teste.
+      operationId: simulatorSendAuthorizationRequest
+      servers:
+        - url: http://localhost:8090
+          description: Simulador do PSP Recebedor (:8090)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SimulatorAuthorizationRequestStimulus'
+            examples:
+              padrao:
+                summary: Estímulo Jornada 1 com valores padrão para o CPF 52998224725
+                value:
+                  amount: 89.90
+                  description: Assinatura Streaming 4K
+      responses:
+        '201':
+          description: Estímulo publicado na fila `authorization-request-inbound`.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /simulator/stimuli/cancellation-request:
+    post:
+      tags:
+        - Simulador PSP Recebedor (Apoio E2E)
+      summary: '[Simulador :8090] Injetar Pedido de Cancelamento pelo Recebedor via SQS Inbound'
+      description: |
+        Publica uma mensagem `AuthorizationCancellation` na fila SQS `cancellation-request-inbound` para cancelar uma autorização pelo PSP Recebedor (`SLCR` ou `ACCL`).
+      operationId: simulatorSendCancellationRequest
+      servers:
+        - url: http://localhost:8090
+          description: Simulador do PSP Recebedor (:8090)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SimulatorCancellationStimulus'
+            examples:
+              cancelamentoRecebedor:
+                summary: Cancelamento pelo recebedor (SLCR)
+                value:
+                  recurrenceId: RR1234567820260501ABCDEFGHIJK
+                  cancellationReason: SLCR
+      responses:
+        '201':
+          description: Estímulo publicado na fila `cancellation-request-inbound`.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /simulator/received-messages:
+    get:
+      tags:
+        - Simulador PSP Recebedor (Apoio E2E)
+      summary: '[Simulador :8090] Listar mensagens SQS Outbound consumidas pelo PSP Recebedor'
+      description: |
+        Lista todas as mensagens recebidas pelo `receiver-simulator` nas filas de saída (`authorization-response-outbound` e `cancellation-request-outbound`), permitindo filtrar opcionalmente por `recurrenceId`.
+      operationId: simulatorListReceivedMessages
+      servers:
+        - url: http://localhost:8090
+          description: Simulador do PSP Recebedor (:8090)
+      parameters:
+        - name: recurrenceId
+          in: query
+          required: false
+          description: Filtra as mensagens outbound pelo `recurrenceId` de 29 caracteres.
+          schema:
+            type: string
+            pattern: '^[RC][RN][0-9A-Z]{8}[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[a-zA-Z0-9]{11}$'
+      responses:
+        '200':
+          description: Mensagens outbound consumidas pelo simulador.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - count
+                  - messages
+                properties:
+                  count:
+                    type: integer
+                    example: 1
+                  messages:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+
+components:
+  parameters:
+    RecurrenceIdPath:
+      name: recurrenceId
+      in: path
+      required: true
+      description: |
+        Identificador único da recorrência com 29 caracteres (`RR` ou `RN` + 8 caracteres do ISPB + data `yyyyMMdd` + 11 caracteres alfanuméricos).
+      schema:
+        type: string
+        minLength: 29
+        maxLength: 29
+        pattern: '^[RC][RN][0-9A-Z]{8}[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[a-zA-Z0-9]{11}$'
+      example: RR1234567820260501ABCDEFGHIJK
+
+    PayerDocumentPath:
+      name: payerDocument
+      in: path
+      required: true
+      description: |
+        Documento do usuário pagador: `CPF` (11 dígitos numéricos com Módulo-11 válido) ou `CNPJ` (14 caracteres numéricos ou alfanuméricos com Módulo-11 válido).
+      schema:
+        type: string
+        pattern: '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$'
+      example: '52998224725'
+
+    AuthorizationStatusQuery:
+      name: status
+      in: query
+      required: false
+      description: Filtro opcional pelo status atual da autorização no ciclo de vida.
+      schema:
+        $ref: '#/components/schemas/AuthorizationStatus'
+
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Chave de idempotência da requisição (`1` a `64` caracteres).
+        Retentativas com a mesma chave e o mesmo hash SHA-256 do payload retornam o snapshot original com `X-Idempotent-Replay: true`.
+        Reutilizar a mesma chave com payload diferente retorna `422 Unprocessable Content`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+      example: idem-pix-auto-001
+
+  headers:
+    XIdempotentReplay:
+      description: Indica se a resposta foi recuperada de uma execução anterior idempotente (`true`) ou processada de forma inédita (`false`).
+      schema:
+        type: string
+        enum:
+          - 'true'
+          - 'false'
+      example: 'false'
+
+  schemas:
+    AuthorizationStatus:
+      type: string
+      description: Status da autorização na máquina de estados do PSP Pagador.
+      enum:
+        - PENDING
+        - CONFIRMED
+        - REJECTED
+        - CANCELED
+        - EXPIRED
+      example: PENDING
+
+    RecurrenceType:
+      type: string
+      description: Tipo da recorrência do Pix Automático (`RCUR` = Recorrente).
+      enum:
+        - RCUR
+      example: RCUR
+
+    FrequencyType:
+      type: string
+      description: |
+        Periodicidade da cobrança recorrente:
+        - `WEEK`: Semanal
+        - `MNTH`: Mensal
+        - `QURT`: Trimestral
+        - `MIAN`: Semestral
+        - `YEAR`: Anual
+      enum:
+        - WEEK
+        - MNTH
+        - QURT
+        - MIAN
+        - YEAR
+      example: MNTH
+
+    MandateStatus:
+      type: string
+      description: |
+        Código de situação da autorização na mensageria interbancária:
+        - `PDNG`: Pendente de decisão do usuário pagador
+        - `CFDB`: Confirmada pelo usuário pagador
+        - `CCLD`: Cancelada
+      enum:
+        - PDNG
+        - CFDB
+        - CCLD
+      example: CFDB
+
+    UserRejectionReason:
+      type: string
+      description: |
+        Motivo de rejeição informado pelo usuário pagador na Jornada 1:
+        - `AP13`: Recorrência não reconhecida pelo usuário pagador
+        - `AP14`: Usuário pagador optou por não autorizar a recorrência
+      enum:
+        - AP13
+        - AP14
+      example: AP13
+
+    PayerCancellationReason:
+      type: string
+      description: |
+        Motivo de cancelamento iniciado pelo pagador / PSP Pagador:
+        - `SLDB`: Solicitação de cancelamento pelo usuário pagador
+        - `ACCL`: Conta encerrada
+        - `CPCL`: Cancelamento por encerramento de contrato/parceria
+        - `DCSD`: Falecimento do usuário pagador
+        - `ERSL`: Erro na solicitação
+        - `FRUD`: Suspeita de fraude
+        - `NRES`: Não resposta do PSP Recebedor
+        - `OTHS`: Outros motivos
+        - `PCFD`: Falta de fundos recorrente
+        - `SJUD`: Determinação judicial
+      enum:
+        - ACCL
+        - CPCL
+        - DCSD
+        - ERSL
+        - FRUD
+        - NRES
+        - OTHS
+        - PCFD
+        - SJUD
+        - SLDB
+      example: SLDB
+
+    PartyCreditorDto:
+      type: object
+      description: Dados do recebedor (credor) da autorização recorrente.
+      required:
+        - name
+        - document
+        - ispb
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 140
+          description: Razão social ou nome fantasia do recebedor.
+          example: StreamPlus Entretenimento S.A.
+        document:
+          type: string
+          pattern: '^[0-9A-Z]{12}[0-9]{2}$'
+          description: CNPJ do recebedor (14 caracteres numéricos ou alfanuméricos com dígitos verificadores Módulo-11 válidos).
+          example: '11222333000181'
+        ispb:
+          type: string
+          pattern: '^[0-9A-Z]{8}$'
+          description: ISPB de 8 caracteres do PSP Recebedor.
+          example: '12345678'
+
+    PartyPayerDto:
+      type: object
+      description: Dados da conta e documento do usuário pagador no PSP Pagador.
+      required:
+        - document
+        - accountNumber
+        - ispb
+      properties:
+        document:
+          type: string
+          pattern: '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$'
+          description: CPF (11 dígitos) ou CNPJ (14 caracteres) do pagador com dígitos verificadores Módulo-11 válidos.
+          example: '52998224725'
+        branch:
+          type: string
+          pattern: '^([0-9]{1,4})?$'
+          description: Número da agência bancária (1 a 4 dígitos numéricos, opcional para contas sem agência).
+          example: '0001'
+        accountNumber:
+          type: string
+          pattern: '^[0-9]{1,20}$'
+          description: Número da conta do pagador (1 a 20 dígitos numéricos).
+          example: '987654'
+        ispb:
+          type: string
+          pattern: '^[0-9A-Z]{8}$'
+          description: ISPB de 8 caracteres do PSP Pagador.
+          example: '87654321'
+
+    PartyDebtorDto:
+      type: object
+      description: Dados do devedor original do contrato, quando distinto do titular da conta pagadora (opcional).
+      required:
+        - name
+        - document
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 140
+          description: Nome completo ou razão social do devedor.
+          example: Condomínio Residencial Parque Verde
+        document:
+          type: string
+          pattern: '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$'
+          description: CPF ou CNPJ válido do devedor.
+          example: '11222333000181'
+
+    PartyCancelerDto:
+      type: object
+      description: Objeto contendo o documento do responsável pelo pedido de cancelamento.
+      required:
+        - document
+      properties:
+        document:
+          type: string
+          pattern: '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$'
+          description: CPF ou CNPJ do solicitante do cancelamento.
+          example: '52998224725'
+
+    QrCodeScanRequest:
+      type: object
+      description: Payload de criação ou atualização de autorização `PENDING` via leitura de QR Code (Jornadas 2, 3 e 4).
+      required:
+        - journey
+        - recurrenceId
+        - recurrenceType
+        - frequency
+        - firstCollectionDate
+        - creditor
+        - payer
+        - contractNumber
+      properties:
+        journey:
+          type: integer
+          minimum: 2
+          maximum: 4
+          enum:
+            - 2
+            - 3
+            - 4
+          description: Número da jornada iniciada via QR Code (`2`, `3` ou `4`).
+          example: 2
+        recurrenceId:
+          type: string
+          pattern: '^[RC][RN][0-9A-Z]{8}[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[a-zA-Z0-9]{11}$'
+          description: Identificador único da recorrência (29 caracteres).
+          example: RR1234567820260501ABCDEFGHIJK
+        recurrenceType:
+          $ref: '#/components/schemas/RecurrenceType'
+        frequency:
+          $ref: '#/components/schemas/FrequencyType'
+        firstCollectionDate:
+          type: string
+          format: date
+          description: Data prevista para a primeira cobrança (`YYYY-MM-DD`, deve ser hoje ou data futura).
+          example: '2026-06-01'
+        finalCollectionDate:
+          type: string
+          format: date
+          description: Data final da recorrência (`YYYY-MM-DD`, opcional; se informada, deve ser posterior ou igual a `firstCollectionDate`).
+          example: '2027-06-01'
+        amount:
+          type: number
+          format: double
+          minimum: 0.01
+          description: Valor fixo da cobrança recorrente (mutuamente exclusivo com `maximumAmountFloor`).
+          example: 59.90
+        maximumAmountFloor:
+          type: number
+          format: double
+          minimum: 0.01
+          description: Piso de valor máximo definido pelo recebedor para cobranças variáveis (mutuamente exclusivo com `amount`).
+          example: 150.00
+        creditor:
+          $ref: '#/components/schemas/PartyCreditorDto'
+        payer:
+          $ref: '#/components/schemas/PartyPayerDto'
+        debtor:
+          $ref: '#/components/schemas/PartyDebtorDto'
+        contractNumber:
+          type: string
+          minLength: 1
+          maxLength: 35
+          description: Número do contrato ou identificador da assinatura no recebedor.
+          example: CT-2026-001
+        description:
+          type: string
+          maxLength: 35
+          description: Descrição comercial do objeto da recorrência (até 35 caracteres).
+          example: Plano Mensal
+        recurrenceCreatedAt:
+          type: string
+          format: date-time
+          description: Data/hora UTC de criação da recorrência no QR Code (ISO-8601; caso omitida, assume o instante atual).
+          example: '2026-05-01T12:00:00Z'
+
+    ConfirmAuthorizationRequest:
+      type: object
+      description: Payload para confirmação/efetivação de uma autorização `PENDING` (Jornadas 1 a 4).
+      required:
+        - journey
+      properties:
+        journey:
+          type: integer
+          minimum: 1
+          maximum: 4
+          enum:
+            - 1
+            - 2
+            - 3
+            - 4
+          description: Jornada da autorização que está sendo confirmada (`1`, `2`, `3` ou `4`, devendo coincidir com a jornada registrada na autorização).
+          example: 2
+        payerMunicipalityCode:
+          type: string
+          pattern: '^([0-9]{7})?$'
+          description: Código IBGE de 7 dígitos do município do usuário pagador (opcional).
+          example: '3550308'
+
+    RejectAuthorizationRequest:
+      type: object
+      description: Payload para rejeição pelo usuário pagador de uma solicitação `PENDING` da Jornada 1.
+      required:
+        - journey
+        - rejectionReason
+      properties:
+        journey:
+          type: integer
+          minimum: 1
+          maximum: 1
+          enum:
+            - 1
+          description: A rejeição explícita pelo pagador aplica-se exclusivamente à Jornada `1`.
+          example: 1
+        rejectionReason:
+          $ref: '#/components/schemas/UserRejectionReason'
+
+    CancelAuthorizationRequest:
+      type: object
+      description: |
+        Payload para solicitação de cancelamento pelo pagador.
+        Requer `cancellationReason` e a identificação do documento do solicitante via `cancelerDocument` ou via `canceler.document`.
+      required:
+        - cancellationReason
+      properties:
+        cancellationReason:
+          $ref: '#/components/schemas/PayerCancellationReason'
+        cancelerDocument:
+          type: string
+          pattern: '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$'
+          description: CPF ou CNPJ do solicitante do cancelamento (alternativa direta a `canceler.document`).
+          example: '52998224725'
+        canceler:
+          $ref: '#/components/schemas/PartyCancelerDto'
+
+    CommandResultResponse:
+      type: object
+      description: Snapshot do resultado da execução de um comando sobre a autorização.
+      required:
+        - recurrenceId
+        - recurrenceUuid
+        - accountUuid
+        - journey
+        - status
+        - updatedAt
+      properties:
+        recurrenceId:
+          type: string
+          description: Identificador original da recorrência (29 caracteres).
+          example: RR1234567820260501ABCDEFGHIJK
+        recurrenceUuid:
+          type: string
+          format: uuid
+          description: Chave de partição determinística (UUID v3 gerado a partir de `recurrenceId`).
+          example: a290b9a9-2437-3667-9c1d-4d0cb7305638
+        accountUuid:
+          type: string
+          format: uuid
+          description: Identificador determinístico da conta do pagador (UUID v3 de `branch:accountNumber`).
+          example: 8411f16a-66b1-3c39-a772-975d241c695a
+        requestId:
+          type: string
+          description: Identificador da solicitação da Jornada 1 (`SC...`, presente quando aplicável).
+          example: SC1234567820260501REQ00000001
+        journey:
+          type: integer
+          enum:
+            - 1
+            - 2
+            - 3
+            - 4
+          description: Jornada do Pix Automático (`1`, `2`, `3` ou `4`).
+          example: 2
+        status:
+          $ref: '#/components/schemas/AuthorizationStatus'
+        accepted:
+          type: boolean
+          description: Indica se a operação gerou resposta positiva (`true`) ou rejeição (`false`).
+          example: true
+        mandateStatus:
+          $ref: '#/components/schemas/MandateStatus'
+        rejectionReason:
+          type: string
+          description: Código do motivo de rejeição (`AP13`, `AP14`, etc.), quando aplicável.
+          example: AP13
+        cancellationReason:
+          type: string
+          description: Código do motivo de cancelamento (`SLDB`, `SLCR`, etc.), quando aplicável.
+          example: SLDB
+        updatedAt:
+          type: string
+          format: date-time
+          description: Timestamp UTC da última atualização de estado.
+          example: '2026-05-01T12:00:00Z'
+        authorizedAt:
+          type: string
+          format: date-time
+          description: Timestamp UTC da confirmação pelo pagador (presente quando confirmada).
+          example: '2026-05-01T12:01:00Z'
+        canceledAt:
+          type: string
+          format: date-time
+          description: Timestamp UTC do cancelamento (presente quando cancelada).
+          example: '2026-05-01T12:10:00Z'
+
+    AuthorizationSummaryResponse:
+      type: object
+      description: Projeção resumida de uma autorização para listagem por documento do pagador.
+      required:
+        - recurrenceId
+        - recurrenceUuid
+        - journey
+        - status
+        - frequency
+        - firstCollectionDate
+        - creditorName
+        - creditorDocument
+        - contractNumber
+        - updatedAt
+      properties:
+        recurrenceId:
+          type: string
+          example: RR1234567820260501ABCDEFGHIJK
+        recurrenceUuid:
+          type: string
+          format: uuid
+          example: a290b9a9-2437-3667-9c1d-4d0cb7305638
+        journey:
+          type: integer
+          enum:
+            - 1
+            - 2
+            - 3
+            - 4
+          example: 2
+        status:
+          $ref: '#/components/schemas/AuthorizationStatus'
+        frequency:
+          $ref: '#/components/schemas/FrequencyType'
+        firstCollectionDate:
+          type: string
+          format: date
+          example: '2026-06-01'
+        amount:
+          type: number
+          format: double
+          example: 59.90
+        maximumAmountFloor:
+          type: number
+          format: double
+          example: 150.00
+        creditorName:
+          type: string
+          example: StreamPlus Entretenimento S.A.
+        creditorDocument:
+          type: string
+          example: '11222333000181'
+        contractNumber:
+          type: string
+          example: CT-2026-001
+        requestExpiresAt:
+          type: string
+          format: date-time
+          example: '2026-05-11T12:00:00Z'
+        updatedAt:
+          type: string
+          format: date-time
+          example: '2026-05-01T12:00:00Z'
+
+    AuthorizationDetailResponse:
+      type: object
+      description: Projeção completa de uma autorização recorrente armazenada na tabela `pix-authorizations-state`.
+      required:
+        - recurrenceId
+        - recurrenceUuid
+        - accountUuid
+        - journey
+        - status
+        - recurrenceType
+        - frequency
+        - firstCollectionDate
+        - creditor
+        - payer
+        - contractNumber
+        - recurrenceCreatedAt
+        - updatedAt
+        - version
+      properties:
+        recurrenceId:
+          type: string
+          example: RR1234567820260501ABCDEFGHIJK
+        recurrenceUuid:
+          type: string
+          format: uuid
+          example: a290b9a9-2437-3667-9c1d-4d0cb7305638
+        accountUuid:
+          type: string
+          format: uuid
+          example: 8411f16a-66b1-3c39-a772-975d241c695a
+        requestId:
+          type: string
+          example: SC1234567820260501REQ00000001
+        journey:
+          type: integer
+          enum:
+            - 1
+            - 2
+            - 3
+            - 4
+          example: 1
+        status:
+          $ref: '#/components/schemas/AuthorizationStatus'
+        recurrenceType:
+          $ref: '#/components/schemas/RecurrenceType'
+        frequency:
+          $ref: '#/components/schemas/FrequencyType'
+        firstCollectionDate:
+          type: string
+          format: date
+          example: '2026-06-01'
+        finalCollectionDate:
+          type: string
+          format: date
+          example: '2027-06-01'
+        mandatory:
+          type: boolean
+          example: false
+        amount:
+          type: number
+          format: double
+          example: 89.90
+        maximumAmountFloor:
+          type: number
+          format: double
+          example: 150.00
+        creditor:
+          $ref: '#/components/schemas/PartyCreditorDto'
+        payer:
+          $ref: '#/components/schemas/PartyPayerDto'
+        debtor:
+          $ref: '#/components/schemas/PartyDebtorDto'
+        contractNumber:
+          type: string
+          example: CT-2026-001
+        description:
+          type: string
+          example: Assinatura Mensal 4K
+        payerMunicipalityCode:
+          type: string
+          example: '3550308'
+        rejectionReason:
+          type: string
+          example: AP13
+        cancellationReason:
+          type: string
+          example: SLDB
+        cancelerDocument:
+          type: string
+          example: '52998224725'
+        recurrenceCreatedAt:
+          type: string
+          format: date-time
+          example: '2026-05-01T12:00:00Z'
+        requestCreatedAt:
+          type: string
+          format: date-time
+          example: '2026-05-01T12:00:01Z'
+        requestExpiresAt:
+          type: string
+          format: date-time
+          example: '2026-05-11T12:00:00Z'
+        updatedAt:
+          type: string
+          format: date-time
+          example: '2026-05-01T12:02:15Z'
+        authorizedAt:
+          type: string
+          format: date-time
+          example: '2026-05-01T12:02:10Z'
+        canceledAt:
+          type: string
+          format: date-time
+          example: '2026-05-01T12:10:00Z'
+        version:
+          type: integer
+          format: int64
+          description: Versão de controle de concorrência otimista no DynamoDB.
+          example: 3
+
+    FieldViolation:
+      type: object
+      description: Detalhe de violação de validação em um campo do corpo da requisição (`@Valid @RequestBody`).
+      required:
+        - field
+        - message
+      properties:
+        field:
+          type: string
+          description: Nome do campo ou propriedade que falhou na validação.
+          example: journey
+        message:
+          type: string
+          description: Mensagem descritiva da restrição violada.
+          example: must be between 2 and 4
+
+    ProblemDetail:
+      type: object
+      description: Estrutura padronizada de erro segundo a **RFC 7807 (`application/problem+json`)**.
+      required:
+        - type
+        - title
+        - status
+        - detail
+      properties:
+        type:
+          type: string
+          format: uri
+          description: URI identificadora da categoria do problema.
+          example: https://anybank.com.br/problems/400
+        title:
+          type: string
+          description: Título curto e legível da categoria do erro.
+          example: Invalid Request
+        status:
+          type: integer
+          description: Código de status HTTP retornado.
+          example: 400
+        detail:
+          type: string
+          description: Explicação específica da ocorrência do erro.
+          example: Request body validation failed
+        instance:
+          type: string
+          format: uri
+          description: URI da rota onde ocorreu o erro.
+          example: /v1/authorizations
+        violations:
+          type: array
+          description: Lista opcional de campos inválidos quando ocorre falha de Bean Validation no `@RequestBody`.
+          items:
+            $ref: '#/components/schemas/FieldViolation'
+
+    SimulatorAuthorizationRequestStimulus:
+      type: object
+      description: Campos opcionais para sobrescrever o estímulo padrão de Solicitação de Autorização (Jornada 1) no simulador.
+      properties:
+        recurrenceId:
+          type: string
+          example: RR1234567820260501ABCDEFGHIJK
+        requestId:
+          type: string
+          example: SC1234567820260501REQ00000001
+        frequency:
+          $ref: '#/components/schemas/FrequencyType'
+        firstCollectionDate:
+          type: string
+          format: date
+          example: '2026-06-01'
+        amount:
+          type: number
+          format: double
+          example: 89.90
+        requestExpiresAt:
+          type: string
+          format: date-time
+          example: '2026-05-11T12:00:00Z'
+        contractNumber:
+          type: string
+          example: CT-2026-001
+        description:
+          type: string
+          example: Assinatura Mensal
+
+    SimulatorCancellationStimulus:
+      type: object
+      description: Campos para injetar um pedido de cancelamento pelo PSP Recebedor no simulador.
+      required:
+        - recurrenceId
+      properties:
+        recurrenceId:
+          type: string
+          example: RR1234567820260501ABCDEFGHIJK
+        cancellationId:
+          type: string
+          example: IC1234567820260501CAN00000001
+        cancellationReason:
+          type: string
+          enum:
+            - SLCR
+            - ACCL
+          default: SLCR
+          example: SLCR
+
+  responses:
+    BadRequestProblem:
+      description: |
+        Requisição inválida (`400 Bad Request`) — falha de validação de formato/Bean Validation no `@RequestBody`, header `Idempotency-Key` ausente/inválido ou violação de invariante de domínio (ex.: dígito verificador de CPF/CNPJ inválido, `amount` e `maximumAmountFloor` enviados simultaneamente).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            validacaoBody:
+              summary: Falha de validação no RequestBody com lista de violations
+              value:
+                type: https://anybank.com.br/problems/400
+                title: Invalid Request
+                status: 400
+                detail: Request body validation failed
+                instance: /v1/authorizations
+                violations:
+                  - field: journey
+                    message: must be between 2 and 4
+            invarianteDominio:
+              summary: Violação de regra de domínio (CPF/CNPJ ou datas)
+              value:
+                type: https://anybank.com.br/problems/400
+                title: Invalid Command Request
+                status: 400
+                detail: Invalid check digits for CPF document
+                instance: /internal/v1/commands/authorizations
+
+    NotFoundProblem:
+      description: Autorização não encontrada (`404 Not Found`) para o `recurrenceId` informado.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            naoEncontrada:
+              summary: Recorrência inexistente
+              value:
+                type: https://anybank.com.br/problems/404
+                title: Authorization Not Found
+                status: 404
+                detail: 'Authorization not found for recurrenceId: RR1234567820260501INEXISTENTE'
+                instance: /internal/v1/queries/authorizations/RR1234567820260501INEXISTENTE
+
+    ConflictProblem:
+      description: |
+        Conflito de estado da autorização (`409 Conflict`) — transição de estado inválida (ex.: tentar confirmar/reler QR Code de uma autorização já `CONFIRMED`/`CANCELED`/`REJECTED`/`EXPIRED`, ou tentar cancelar uma autorização `REJECTED`/`EXPIRED`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            transicaoInvalida:
+              summary: Tentativa de alterar autorização já confirmada ou encerrada
+              value:
+                type: https://anybank.com.br/problems/409
+                title: Authorization State Conflict
+                status: 409
+                detail: Cannot update QR Code when authorization is in status CONFIRMED
+                instance: /internal/v1/commands/authorizations
+
+    IdempotencyConflictProblem:
+      description: |
+        Conflito de idempotência (`422 Unprocessable Content`) — a mesma `Idempotency-Key` já foi utilizada anteriormente para esta recorrência com um payload diferente (hash SHA-256 divergente).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            payloadDivergente:
+              summary: Reuso de Idempotency-Key com payload diferente
+              value:
+                type: https://anybank.com.br/problems/422
+                title: Idempotency Conflict
+                status: 422
+                detail: Idempotency key already used with a different request payload
+                instance: /internal/v1/commands/authorizations
