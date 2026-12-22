@@ -8,6 +8,7 @@ import java.util.UUID;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record AuthorizationCommandOutput(
+        String productType,
         String recurrenceId,
         String recurrenceUuid,
         String accountUuid,
@@ -30,11 +31,12 @@ public record AuthorizationCommandOutput(
             String rejectionReason
     ) {
         return new AuthorizationCommandOutput(
+                authorization.productType().name(),
                 authorization.id().value(),
                 authorization.recurrenceUuid().toString(),
                 authorization.accountUuid().toString(),
                 authorization.requestIdValue(),
-                authorization.journey().number(),
+                authorization.journey() == null ? null : authorization.journey().number(),
                 authorization.status().name(),
                 accepted,
                 mandateStatus,
@@ -54,6 +56,7 @@ public record AuthorizationCommandOutput(
             Instant timestamp
     ) {
         return new AuthorizationCommandOutput(
+                "PIX_AUTOMATICO",
                 recurrenceId,
                 recurrenceUuid.toString(),
                 null,

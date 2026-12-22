@@ -28,7 +28,7 @@ This document provides architectural context, coding standards, domain vocabular
   - `authorization-api` -> `pix-automatico-domain` ONLY (never touches DynamoDB directly; communicates with `command-service` and `query-service` exclusively via HTTP `RestClient`).
 
 ### Bounded Contexts & Tables
-- **Authorization State (`pix-authorizations-state`)**: Source-of-truth state machine (`PK = recurrenceUuid`, `SK = recurrenceId` [original `RR...`/`RN...`], GSI `gsi-payer-status` with `PK = payerDocument`, `SK = status#recurrenceUuid`, and sparse GSI `gsi-status-expiration` with `PK = status` [`S`], `SK = requestExpiresAtEpochMillis` [`N`]).
+- **Authorization State (`pix-authorizations-state`)**: Source-of-truth state machine (`PK = recurrenceUuid`, `SK = requestId` [`SC...` for Journey 1, `IS...` generated per QR Code scan and for internal products; `recurrenceId` is a plain attribute], GSI `gsi-payer-status` with `PK = payerDocument`, `SK = status#recurrenceUuid#requestId`, and sparse GSI `gsi-status-expiration` with `PK = status` [`S`], `SK = requestExpiresAtEpochMillis` [`N`]).
 - **Authorization Outbox & Idempotency (`pix-authorization-events`)**: Transactional event log (`PK = recurrenceUuid`, `SK = idempotencyKey`, 7-day `ttl`, DynamoDB Streams `NEW_IMAGE`).
 
 ---
@@ -65,7 +65,7 @@ pix-automatico-architecture-solution/
 - **Factory**: `Authorization.receiveRequest`, `Authorization.scanQrCode`, `Authorization.existing`, `OutboundMessageFactory`, `DeterministicUuid`.
 - **Strategy**: `RoutingPolicy` in `dispatcher-lambda` resolving operational SQS queues vs. analytical Firehose delivery; `JourneyType` validation rules.
 - **Adapter**: SQS inbound listeners and `RestClient` HTTP adapters in `authorization-api`; DynamoDB providers in `command`/`query` libs; Boto3 SQS/Firehose/DLQ publishers in `dispatcher-lambda`.
-- **State**: `AuthorizationStatus` lifecycle transitions (`PENDING`, `CONFIRMED`, `REJECTED`, `CANCELED`, `EXPIRED`).
+- **State**: `sealed interface AuthorizationState` (`PendingState`, `ConfirmationDispatchedState`, `ConfirmedState`, `RejectedState`, `CanceledState`, `ExpiredState`) encapsulates all lifecycle rules and transitions inside `pix-automatico-domain` via `AuthorizationState.of(status, confirmationStatusInformationId)`, keeping `AuthorizationStatus` (`enum`) strictly as the persisted/boundary status code.
 
 ## 7. Testing Standards
 - **Coverage SLA**: Strictly **≥ 90%** unit test coverage in every Java module (`./mvnw verify`) and in Python (`pytest --cov=dispatcher --cov-fail-under=90`). Never lower thresholds or exclude business classes.
@@ -73,13 +73,15 @@ pix-automatico-architecture-solution/
 - **Integration Tests**: `*IT.java` executed via `./mvnw verify -Pit` using Testcontainers `localstack/localstack:4.12.0`.
 
 ## 8. API Specifications
-- **Public REST**: `/v1/...` on `authorization-api` (`:8080`). All `POST` endpoints require `Idempotency-Key` header (`X-Idempotent-Replay: true|false`):
-  - `GET /v1/payers/{payerDocument}/authorizations?status=...` (`200 OK`)
-  - `GET /v1/authorizations/{recurrenceId}` (`200 OK`)
-  - `POST /v1/authorizations` (`201 Created`, receives `"journey": 2|3|4` in JSON body)
-  - `POST /v1/authorizations/{recurrenceId}/confirm` (`200 OK`, receives `"journey": 1|2|3|4` in JSON body; unifies J1..J4 confirmation)
-  - `POST /v1/authorizations/{recurrenceId}/reject` (`200 OK`, receives `"journey": 1` and `"rejectionReason": "AP13"|"AP14"` in JSON body)
-  - `POST /v1/authorizations/{recurrenceId}/cancel` (`200 OK`, returns `404` if missing, `200` idempotent no-op if already `CANCELED`, `409` if `REJECTED`/`EXPIRED`)
+- **Public REST**: `/v1/...` on `authorization-api` (`:8080`). All `/v1/...` endpoints require the **`X-Product-Type`** header (`PIX_AUTOMATICO`, `DDA`, `SEGURO`, `EMPRESTIMO`), and all `POST` endpoints require the `Idempotency-Key` header (`X-Idempotent-Replay: true|false`):
+  - `GET /v1/payers/{payerDocument}/authorizations?status=...` (`200 OK`, scoped by `X-Product-Type`)
+  - `GET /v1/authorizations/{recurrenceId}` (`200 OK`, scoped by `X-Product-Type`)
+  - `POST /v1/authorizations` (`201 Created`, DTO `AuthorizationRequest` validated dynamically by product via `@GroupSequenceProvider` + `DefaultGroupSequenceProvider`; creates `PENDING` for `PIX_AUTOMATICO` and already active `CONFIRMED` without outbound SQS for internal bank products `DDA`, `SEGURO`, `EMPRESTIMO`)
+  - `GET /v1/authorizations/{recurrenceId}?requestId=` (optional `requestId` returns the exact row; without it the canonical row is returned)
+  - `POST /v1/authorizations/{recurrenceId}/confirm` (`200 OK`, **mandatory** `"requestId"` (`SC...`/`IS...`) + `"journey": 1|2|3|4` in JSON body)
+  - `POST /v1/authorizations/{recurrenceId}/reject` (`200 OK`, **mandatory** `"requestId"` (`SC...`) + `"journey": 1` + `"rejectionReason": "AP13"|"AP14"`)
+- **Row Invariants per Recurrence**: only ONE Journey 1 solicitation may be `PENDING` (new ones are rejected with `AM05` until the receiver cancels the previous one; history rows are preserved); QR Code journeys keep a **single row** — each re-scan generates a new `IS...` and `DynamoDbCommandUnitOfWork` performs `Delete(old IS) + Put(new IS) + Outbox event` in one `TransactWriteItems`; only ONE contract may become `CONFIRMED`, and a pending J1 is canceled by the receiver (`SLCR` + optional `requestId` in `cancellation-request-inbound`) when another journey is activated (simulated by `receiver-simulator`).
+  - `POST /v1/authorizations/{recurrenceId}/cancel` (`200 OK`, returns `404` if missing, `200` idempotent no-op if already `CANCELED`, `409` if `REJECTED`/`EXPIRED`; routes via `AuthorizationCommandUseCaseFactory`)
 - **Scheduled Expiration Job**: No public/internal HTTP expiration endpoint exists; `PendingAuthorizationExpirationScheduler` in `command-service` (`@Scheduled` via `pix.jobs.expiration.*`) periodically queries `gsi-status-expiration` and expires overdue `PENDING` authorizations atomically (idempotency key = UUID v3 of `EXPIRATION#{recurrenceId}`).
 - **Error Standard**: RFC 7807 (`application/problem+json`) with HTTP `400`, `404`, `409`, and `422`. Request body DTOs (`@Valid @RequestBody`) in `authorization-api` and `command-service` use Jakarta Bean Validation for simple field constraints and return `violations: [{ "field", "message" }]` on `MethodArgumentNotValidException` (never use Bean Validation in `pix-automatico-domain`, `pix-automatico-command`, `pix-automatico-query`, or on `@PathVariable`/`@RequestParam`/`@RequestHeader`).
 - **Deterministic Keys**: `UUID.nameUUIDFromBytes` (UUID v3) converts `recurrenceId` -> `recurrenceUuid` and `branch:accountNumber` -> `accountUuid`. Composite idempotency keys containing `#` (`EXPIRATION#...`, `ACK#...`) are always normalized to UUID v3 via `IdempotencyKey.fromComposite`.

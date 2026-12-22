@@ -32,19 +32,21 @@ final class DomainInputTranslator {
 
     static Creditor toCreditor(CreditorData data) {
         FieldValidations.requireNonNull(data, "creditor", RejectionReason.AP03);
+        Ispb ispb = (data.ispb() == null || data.ispb().isBlank()) ? null : new Ispb(data.ispb());
         return new Creditor(
                 data.name(),
                 new Document(FieldValidations.requireNonBlank(data.document(), "creditor.document", RejectionReason.AP04)),
-                new Ispb(data.ispb())
+                ispb
         );
     }
 
     static Payer toPayer(PayerData data) {
         FieldValidations.requireNonNull(data, "payer", RejectionReason.AP01);
+        Ispb ispb = (data.ispb() == null || data.ispb().isBlank()) ? null : new Ispb(data.ispb());
         return new Payer(
                 new Document(data.document()),
                 new PayerAccount(data.branch(), data.accountNumber()),
-                new Ispb(data.ispb())
+                ispb
         );
     }
 

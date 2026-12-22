@@ -17,10 +17,12 @@ import br.com.anybank.pixautomatico.domain.model.commons.Money;
 import br.com.anybank.pixautomatico.domain.model.commons.MunicipalityCode;
 import br.com.anybank.pixautomatico.domain.model.commons.Payer;
 import br.com.anybank.pixautomatico.domain.model.commons.PayerAccount;
+import br.com.anybank.pixautomatico.domain.model.commons.ProductType;
 import br.com.anybank.pixautomatico.domain.model.commons.RecurrenceId;
 import br.com.anybank.pixautomatico.domain.model.commons.RecurrenceType;
 import br.com.anybank.pixautomatico.domain.model.commons.RejectionReason;
 import br.com.anybank.pixautomatico.domain.model.commons.RequestId;
+import br.com.anybank.pixautomatico.domain.model.commons.StatusInformationId;
 import lombok.RequiredArgsConstructor;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -31,6 +33,7 @@ import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -41,28 +44,52 @@ public class AuthorizationsQueryProvider {
 
     private static final String GSI_PAYER_STATUS = "gsi-payer-status";
 
+    private static final Comparator<Authorization> EFFECTIVE_AUTHORIZATION_ORDER = Comparator
+            .comparingInt(AuthorizationsQueryProvider::priorityRank)
+            .thenComparing(Authorization::updatedAt, Comparator.nullsFirst(Comparator.reverseOrder()));
+
     private final DynamoDbClient dynamoDbClient;
     private final String stateTableName;
 
+    public List<Authorization> findAllByRecurrenceId(RecurrenceId recurrenceId) {
+        UUID recurrenceUuid = DeterministicUuid.fromRecurrenceId(recurrenceId);
+        QueryRequest queryRequest = QueryRequest.builder()
+                .tableName(stateTableName)
+                .keyConditionExpression("recurrenceUuid = :uuid")
+                .expressionAttributeValues(Map.of(":uuid", AttributeValue.fromS(recurrenceUuid.toString())))
+                .build();
+        return dynamoDbClient.query(queryRequest).items().stream()
+                .map(this::mapToDomain)
+                .filter(auth -> recurrenceId.equals(auth.id()))
+                .toList();
+    }
+
     public Optional<Authorization> findByRecurrenceId(RecurrenceId recurrenceId) {
+        return findAllByRecurrenceId(recurrenceId).stream()
+                .min(EFFECTIVE_AUTHORIZATION_ORDER);
+    }
+
+    public Optional<Authorization> findByRecurrenceAndRequestId(RecurrenceId recurrenceId, String requestId) {
         UUID recurrenceUuid = DeterministicUuid.fromRecurrenceId(recurrenceId);
         GetItemResponse response = dynamoDbClient.getItem(GetItemRequest.builder()
                 .tableName(stateTableName)
                 .key(Map.of(
                         "recurrenceUuid", AttributeValue.fromS(recurrenceUuid.toString()),
-                        "recurrenceId", AttributeValue.fromS(recurrenceId.value())
+                        "requestId", AttributeValue.fromS(requestId)
                 ))
                 .build());
         if (!response.hasItem() || response.item().isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(mapToDomain(response.item()));
+        return Optional.of(mapToDomain(response.item()))
+                .filter(auth -> recurrenceId.equals(auth.id()));
     }
 
     public Optional<Authorization> findByRecurrenceAndAccount(RecurrenceId recurrenceId, PayerAccount account) {
         UUID expectedAccountUuid = DeterministicUuid.fromPayerAccount(account);
-        return findByRecurrenceId(recurrenceId)
-                .filter(auth -> expectedAccountUuid.equals(auth.accountUuid()));
+        return findAllByRecurrenceId(recurrenceId).stream()
+                .filter(auth -> expectedAccountUuid.equals(auth.accountUuid()))
+                .min(EFFECTIVE_AUTHORIZATION_ORDER);
     }
 
     public List<Authorization> listByPayerDocumentAndStatus(Document payerDocument, AuthorizationStatus status) {
@@ -89,18 +116,35 @@ public class AuthorizationsQueryProvider {
     }
 
     private Authorization mapToDomain(Map<String, AttributeValue> item) {
-        String requestIdStr = readString(item, "requestId");
+        ProductType productType = ProductType.fromCodeOrDefault(readString(item, "productType"));
+        String sortKeyStr = readString(item, "requestId");
+        RequestId requestId = (sortKeyStr != null && sortKeyStr.startsWith("SC")) ? new RequestId(sortKeyStr) : null;
+        StatusInformationId statusInfoId = (sortKeyStr != null && !sortKeyStr.startsWith("SC"))
+                ? new StatusInformationId(sortKeyStr)
+                : null;
+        String confirmationStatusStr = readString(item, "confirmationStatusInformationId");
         String debtorName = readString(item, "debtorName");
         String debtorDoc = readString(item, "debtorDocument");
+        String creditorIspb = readString(item, "creditorIspb");
+        String payerIspb = readString(item, "payerIspb");
         String municipality = readString(item, "payerMunicipalityCode");
         String rejection = readString(item, "rejectionReason");
         String cancellation = readString(item, "cancellationReason");
         String cancelerDoc = readString(item, "cancelerDocument");
+        AttributeValue journeyAttr = item.get("journey");
+        JourneyType journey = (journeyAttr == null || journeyAttr.n() == null)
+                ? null
+                : JourneyType.fromNumber(Integer.parseInt(journeyAttr.n()));
 
         return Authorization.existing()
+                .productType(productType)
                 .id(new RecurrenceId(readString(item, "recurrenceId")))
-                .requestId(requestIdStr == null ? null : new RequestId(requestIdStr))
-                .journey(JourneyType.fromNumber(Integer.parseInt(item.get("journey").n())))
+                .requestId(requestId)
+                .statusInformationId(statusInfoId)
+                .confirmationStatusInformationId(
+                        confirmationStatusStr == null ? null : new StatusInformationId(confirmationStatusStr)
+                )
+                .journey(journey)
                 .status(AuthorizationStatus.valueOf(readString(item, "status")))
                 .recurrenceType(RecurrenceType.fromCode(readString(item, "recurrenceType")))
                 .frequency(Frequency.fromCode(readString(item, "frequency")))
@@ -108,7 +152,7 @@ public class AuthorizationsQueryProvider {
                         readDate(item, "firstCollectionDate"),
                         readDate(item, "finalCollectionDate")
                 ))
-                .mandatory(Boolean.TRUE.equals(item.get("mandatory").bool()))
+                .mandatory(item.containsKey("mandatory") && Boolean.TRUE.equals(item.get("mandatory").bool()))
                 .amountPolicy(new AmountPolicy(
                         readMoney(item, "amount"),
                         readMoney(item, "maximumAmountFloor")
@@ -116,12 +160,12 @@ public class AuthorizationsQueryProvider {
                 .creditor(new Creditor(
                         readString(item, "creditorName"),
                         new Document(readString(item, "creditorDocument")),
-                        new Ispb(readString(item, "creditorIspb"))
+                        creditorIspb == null ? null : new Ispb(creditorIspb)
                 ))
                 .payer(new Payer(
                         new Document(readString(item, "payerDocument")),
                         new PayerAccount(readString(item, "payerBranch"), readString(item, "payerAccountNumber")),
-                        new Ispb(readString(item, "payerIspb"))
+                        payerIspb == null ? null : new Ispb(payerIspb)
                 ))
                 .debtor(debtorName == null ? null : new Debtor(debtorName, new Document(debtorDoc)))
                 .contractReference(new ContractReference(
@@ -140,6 +184,22 @@ public class AuthorizationsQueryProvider {
                 .canceledAt(readInstant(item, "canceledAt"))
                 .version(item.containsKey("version") ? Long.parseLong(item.get("version").n()) : null)
                 .build();
+    }
+
+    private static int priorityRank(Authorization auth) {
+        if (auth.isConfirmed()) {
+            return 0;
+        }
+        if (auth.isConfirmationDispatched()) {
+            return 1;
+        }
+        if (auth.isPending()) {
+            return 2;
+        }
+        if (auth.isCanceled()) {
+            return 3;
+        }
+        return 4;
     }
 
     private static String readString(Map<String, AttributeValue> item, String key) {
@@ -165,4 +225,3 @@ public class AuthorizationsQueryProvider {
         return new Money(new BigDecimal(attr.n()));
     }
 }
-

@@ -9,11 +9,12 @@ import java.time.LocalDate;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record AuthorizationOutput(
+        String productType,
         String recurrenceId,
         String recurrenceUuid,
         String accountUuid,
         String requestId,
-        int journey,
+        Integer journey,
         String status,
         String recurrenceType,
         String frequency,
@@ -46,11 +47,12 @@ public record AuthorizationOutput(
                 : new DebtorOutput(auth.debtorName(), auth.debtorDocumentValue());
 
         return new AuthorizationOutput(
+                auth.productType().name(),
                 auth.id().value(),
                 auth.recurrenceUuid().toString(),
                 auth.accountUuid().toString(),
                 auth.requestIdValue(),
-                auth.journey().number(),
+                auth.journey() == null ? null : auth.journey().number(),
                 projectedStatus,
                 auth.recurrenceType().name(),
                 auth.frequency().name(),
@@ -78,4 +80,3 @@ public record AuthorizationOutput(
         );
     }
 }
-

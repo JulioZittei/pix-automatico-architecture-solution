@@ -1,12 +1,12 @@
 package br.com.anybank.pixautomatico.authorizationapi.infrastructure.client;
 
+import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.AuthorizationRequest;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.AuthorizationRequestPayload;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.AuthorizationResponseInboundPayload;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.CancelAuthorizationRequest;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.ConfirmAuthorizationRequest;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.PartyCreditorDto;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.PartyPayerDto;
-import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.QrCodeScanRequest;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.ReceiverCancellationCommandDto;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.RejectAuthorizationRequest;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.config.DownstreamServicesProperties;
@@ -46,7 +46,7 @@ class DownstreamClientsTest {
         CommandServiceClient client = new CommandServiceClient(builder.build());
 
         String commandJson = """
-                {"recurrenceId":"RR1234567820260501ABCDEFGHIJK","status":"PENDING"}
+                {"productType":"PIX_AUTOMATICO","recurrenceId":"RR1234567820260501ABCDEFGHIJK","status":"PENDING"}
                 """;
 
         server.expect(requestTo("http://command-service:8081/internal/v1/commands/authorization-requests"))
@@ -58,21 +58,25 @@ class DownstreamClientsTest {
 
         server.expect(requestTo("http://command-service:8081/internal/v1/commands/authorizations"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header("X-Product-Type", "PIX_AUTOMATICO"))
                 .andExpect(header("Idempotency-Key", "idem-1"))
                 .andRespond(withStatus(HttpStatus.CREATED).contentType(MediaType.APPLICATION_JSON).body(commandJson));
 
         server.expect(requestTo("http://command-service:8081/internal/v1/commands/authorizations/" + RECURRENCE_ID + "/confirm"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header("X-Product-Type", "PIX_AUTOMATICO"))
                 .andExpect(header("Idempotency-Key", "idem-2"))
                 .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body(commandJson));
 
         server.expect(requestTo("http://command-service:8081/internal/v1/commands/authorizations/" + RECURRENCE_ID + "/reject"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header("X-Product-Type", "PIX_AUTOMATICO"))
                 .andExpect(header("Idempotency-Key", "idem-3"))
                 .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body(commandJson));
 
         server.expect(requestTo("http://command-service:8081/internal/v1/commands/authorizations/" + RECURRENCE_ID + "/cancel"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header("X-Product-Type", "PIX_AUTOMATICO"))
                 .andExpect(header("Idempotency-Key", "idem-4"))
                 .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body(commandJson));
 
@@ -93,18 +97,20 @@ class DownstreamClientsTest {
         ));
         assertThat(r1.getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
-        client.upsertQrCode("idem-1", new QrCodeScanRequest(
+        client.upsertQrCode("PIX_AUTOMATICO", "idem-1", new AuthorizationRequest(
                 2, RECURRENCE_ID, "RCUR", "MNTH", LocalDate.of(2026, 6, 1), null, new BigDecimal("50.00"), null,
                 new PartyCreditorDto("Loja", "11222333000181", "12345678"),
                 new PartyPayerDto("52998224725", "0001", "123456", "87654321"),
                 null, "CT-1", null, null
         ));
-        client.confirmAuthorization(RECURRENCE_ID, "idem-2", new ConfirmAuthorizationRequest(1, "3550308"));
-        client.rejectAuthorization(RECURRENCE_ID, "idem-3", new RejectAuthorizationRequest(1, "AP13"));
-        client.cancelByPayer(RECURRENCE_ID, "idem-4", new CancelAuthorizationRequest("SLDB", "52998224725"));
+        client.confirmAuthorization("PIX_AUTOMATICO", RECURRENCE_ID, "idem-2",
+                new ConfirmAuthorizationRequest("SC1234567820260501ABCDEFGHIJK", 1, "3550308"));
+        client.rejectAuthorization("PIX_AUTOMATICO", RECURRENCE_ID, "idem-3",
+                new RejectAuthorizationRequest("SC1234567820260501ABCDEFGHIJK", 1, "AP13"));
+        client.cancelByPayer("PIX_AUTOMATICO", RECURRENCE_ID, "idem-4", new CancelAuthorizationRequest("SLDB", "52998224725"));
         client.cancelByReceiver(new ReceiverCancellationCommandDto(
                 "M12345678ABCDEFGHIJKLMNOPQRSTUV1", "12345678", "IC1234567820260501ABCDEFGHIJK",
-                RECURRENCE_ID, "SLCR", "11222333000181", Instant.now()
+                RECURRENCE_ID, "SC1234567820260501ABCDEFGHIJK", "SLCR", "11222333000181", Instant.now()
         ));
         client.acknowledgeByReceiver(new AuthorizationResponseInboundPayload(
                 "M12345678ABCDEFGHIJKLMNOPQRSTUV2", "12345678", "IS1234567820260501ABCDEFGHIJK",
@@ -122,23 +128,35 @@ class DownstreamClientsTest {
 
         server.expect(requestTo("http://query-service:8082/internal/v1/queries/authorizations/" + RECURRENCE_ID))
                 .andExpect(method(HttpMethod.GET))
+                .andExpect(header("X-Product-Type", "PIX_AUTOMATICO"))
                 .andRespond(withSuccess("""
-                        {"recurrenceId":"RR1234567820260501ABCDEFGHIJK","journey":1,"status":"PENDING","mandatory":false}
+                        {"productType":"PIX_AUTOMATICO","recurrenceId":"RR1234567820260501ABCDEFGHIJK","journey":1,"status":"PENDING","mandatory":false}
+                        """, MediaType.APPLICATION_JSON));
+
+        server.expect(requestTo("http://query-service:8082/internal/v1/queries/authorizations/" + RECURRENCE_ID + "?requestId=SC1234567820260501ABCDEFGHIJK"))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("X-Product-Type", "PIX_AUTOMATICO"))
+                .andRespond(withSuccess("""
+                        {"productType":"PIX_AUTOMATICO","recurrenceId":"RR1234567820260501ABCDEFGHIJK","requestId":"SC1234567820260501ABCDEFGHIJK","journey":1,"status":"PENDING","mandatory":false}
                         """, MediaType.APPLICATION_JSON));
 
         server.expect(requestTo("http://query-service:8082/internal/v1/queries/payers/52998224725/authorizations?status=PENDING"))
                 .andExpect(method(HttpMethod.GET))
+                .andExpect(header("X-Product-Type", "PIX_AUTOMATICO"))
                 .andRespond(withSuccess("""
-                        [{"recurrenceId":"RR1234567820260501ABCDEFGHIJK","journey":1,"status":"PENDING"}]
+                        [{"productType":"PIX_AUTOMATICO","recurrenceId":"RR1234567820260501ABCDEFGHIJK","requestId":"SC1234567820260501ABCDEFGHIJK","journey":1,"status":"PENDING"}]
                         """, MediaType.APPLICATION_JSON));
 
         server.expect(requestTo("http://query-service:8082/internal/v1/queries/payers/52998224725/authorizations"))
                 .andExpect(method(HttpMethod.GET))
+                .andExpect(header("X-Product-Type", "PIX_AUTOMATICO"))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
 
-        assertThat(queryClient.getAuthorization(RECURRENCE_ID).recurrenceId()).isEqualTo(RECURRENCE_ID);
-        assertThat(queryClient.listByPayer("52998224725", "PENDING")).hasSize(1);
-        assertThat(queryClient.listByPayer("52998224725", null)).isEmpty();
+        assertThat(queryClient.getAuthorization("PIX_AUTOMATICO", RECURRENCE_ID, null).recurrenceId()).isEqualTo(RECURRENCE_ID);
+        assertThat(queryClient.getAuthorization("PIX_AUTOMATICO", RECURRENCE_ID, "SC1234567820260501ABCDEFGHIJK").requestId())
+                .isEqualTo("SC1234567820260501ABCDEFGHIJK");
+        assertThat(queryClient.listByPayer("PIX_AUTOMATICO", "52998224725", "PENDING")).hasSize(1);
+        assertThat(queryClient.listByPayer("PIX_AUTOMATICO", "52998224725", null)).isEmpty();
         server.verify();
 
         HttpClientsConfig config = new HttpClientsConfig();
@@ -189,4 +207,3 @@ class DownstreamClientsTest {
     static class PropsTestConfig {
     }
 }
-

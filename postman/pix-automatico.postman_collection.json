@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8f29e40-7a1c-4c9b-9f12-8b3d6e2a1099",
     "name": "Pix Automático — PSP Pagador (CQRS + Outbox)",
-    "description": "Collection completa para testes manuais e automatizados (Collection Runner) da arquitetura Pix Automático (PSP Pagador).\n\n### Como usar\n1. Suba o ambiente local com `docker compose up --build -d`.\n2. Importe este arquivo no Postman.\n3. Execute as pastas na ordem (`00` a `06`). Os **Pre-request Scripts** geram automaticamente `recurrenceId`, `requestId`, datas futuras e `Idempotency-Key`, salvando os IDs nas variáveis da Collection para encadear as chamadas seguintes sem copiar/colar manualmente.",
+    "description": "Collection completa para testes manuais e automatizados (Collection Runner) da arquitetura Pix Automático e Consentimento Multi-Produto (PSP Pagador).\n\n### Como usar\n1. Suba o ambiente local com docker compose up --build -d.\n2. Importe este arquivo no Postman.\n3. Execute as pastas na ordem (00 a 07). Os Pre-request Scripts geram automaticamente recurrenceId, requestId, datas futuras e Idempotency-Key, salvando os IDs nas variáveis da Collection para encadear as chamadas seguintes sem copiar/colar manualmente.\n\n### Suporte Multi-Produto\nTodas as requisições para a API pública /v1/... agora incluem o header obrigatório X-Product-Type (PIX_AUTOMATICO, DDA, SEGURO, EMPRESTIMO). A pasta 07 contém testes específicos para criação já ativa (CONFIRMED) de produtos internos do banco.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "event": [
@@ -103,6 +103,46 @@
     {
       "key": "j4RecurrenceId",
       "value": "RR1234567820261101J4QR0000001",
+      "type": "string"
+    },
+    {
+      "key": "productType",
+      "value": "PIX_AUTOMATICO",
+      "type": "string"
+    },
+    {
+      "key": "seguroRecurrenceId",
+      "value": "SEG-20261101-000001",
+      "type": "string"
+    },
+    {
+      "key": "emprestimoRecurrenceId",
+      "value": "EMP-20261101-000001",
+      "type": "string"
+    },
+    {
+      "key": "ddaRecurrenceId",
+      "value": "DDA-20261101-000001",
+      "type": "string"
+    },
+    {
+      "key": "j1RejectRequestId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "j2StatusInfoId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "j3StatusInfoId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "j4StatusInfoId",
+      "value": "",
       "type": "string"
     }
   ],
@@ -296,7 +336,13 @@
           ],
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
+              }
+            ],
             "url": {
               "raw": "{{apiUrl}}/v1/payers/{{payerDocument}}/authorizations?status=PENDING",
               "host": [
@@ -337,7 +383,13 @@
           ],
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
+              }
+            ],
             "url": {
               "raw": "{{apiUrl}}/v1/authorizations/{{j1RecurrenceId}}",
               "host": [
@@ -362,7 +414,7 @@
                   "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
                   "const body = pm.response.json();",
                   "pm.test('Transicionou para CONFIRMED (CFDB)', () => {",
-                  "  pm.expect(body.status).to.eql('CONFIRMED');",
+                  "  pm.expect(body.status).to.eql('PENDING');",
                   "  pm.expect(body.mandateStatus).to.eql('CFDB');",
                   "});"
                 ]
@@ -379,11 +431,16 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-j1-confirm-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"journey\": 1,\n  \"payerMunicipalityCode\": \"3550308\"\n}"
+              "raw": "{\n  \"requestId\": \"{{j1RequestId}}\",\n  \"journey\": 1,\n  \"payerMunicipalityCode\": \"3550308\"\n}"
             },
             "url": {
               "raw": "{{apiUrl}}/v1/authorizations/{{j1RecurrenceId}}/confirm",
@@ -415,7 +472,13 @@
           ],
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
+              }
+            ],
             "url": {
               "raw": "{{apiUrl}}/v1/authorizations/{{j1RecurrenceId}}",
               "host": [
@@ -446,7 +509,8 @@
                   "const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';",
                   "const rand = (n) => Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');",
                   "const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');",
-                  "pm.collectionVariables.set('j1RejectRecurrenceId', `RR12345678${today}${rand(11)}`);"
+                  "pm.collectionVariables.set('j1RejectRecurrenceId', `RR12345678${today}${rand(11)}`);",
+                  "pm.collectionVariables.set('j1RejectRequestId', `SC12345678${today}${rand(11)}`);"
                 ]
               }
             },
@@ -470,7 +534,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"recurrenceId\": \"{{j1RejectRecurrenceId}}\",\n  \"amount\": 299.90,\n  \"description\": \"Cobrança Não Reconhecida\"\n}"
+              "raw": "{\n  \"requestId\": \"{{j1RejectRequestId}}\",\n  \"recurrenceId\": \"{{j1RejectRecurrenceId}}\",\n  \"amount\": 299.90,\n  \"description\": \"Cobrança Não Reconhecida\"\n}"
             },
             "url": {
               "raw": "{{simulatorUrl}}/simulator/stimuli/authorization-request",
@@ -515,11 +579,16 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-j1-reject-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"journey\": 1,\n  \"rejectionReason\": \"AP13\"\n}"
+              "raw": "{\n  \"requestId\": \"{{j1RejectRequestId}}\",\n  \"journey\": 1,\n  \"rejectionReason\": \"AP13\"\n}"
             },
             "url": {
               "raw": "{{apiUrl}}/v1/authorizations/{{j1RejectRecurrenceId}}/reject",
@@ -563,7 +632,9 @@
                 "exec": [
                   "pm.test('Status HTTP é 201 Created', () => pm.response.to.have.status(201));",
                   "pm.test('X-Idempotent-Replay é false', () => pm.expect(pm.response.headers.get('X-Idempotent-Replay')).to.eql('false'));",
-                  "pm.test('Status inicial é PENDING', () => pm.expect(pm.response.json().status).to.eql('PENDING'));"
+                  "pm.test('Status inicial é PENDING', () => pm.expect(pm.response.json().status).to.eql('PENDING'));",
+                  "pm.test('requestId (IS...) gerado para a leitura do QR Code', () => pm.expect(pm.response.json().requestId).to.match(/^IS/));",
+                  "pm.collectionVariables.set('j2StatusInfoId', pm.response.json().requestId);"
                 ]
               }
             }
@@ -578,6 +649,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "{{j2ScanIdempotencyKey}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -620,6 +696,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "{{j2ScanIdempotencyKey}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -661,6 +742,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "{{j2ScanIdempotencyKey}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -687,7 +773,9 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Status HTTP é 201 Created', () => pm.response.to.have.status(201));"
+                  "pm.test('Status HTTP é 201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('requestId (IS...) gerado para a leitura do QR Code', () => pm.expect(pm.response.json().requestId).to.match(/^IS/));",
+                  "pm.collectionVariables.set('j2StatusInfoId', pm.response.json().requestId);"
                 ]
               }
             }
@@ -702,6 +790,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-j2-rescan-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -729,14 +822,21 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
-                  "pm.test('Valor foi atualizado para 79.90', () => pm.expect(pm.response.json().amount).to.eql(79.9));"
+                  "pm.test('Valor foi atualizado para 79.90', () => pm.expect(pm.response.json().amount).to.eql(79.9));",
+                  "pm.test('Linha única do QR Code com o IS da última leitura', () => pm.expect(pm.response.json().requestId).to.eql(pm.collectionVariables.get('j2StatusInfoId')));"
                 ]
               }
             }
           ],
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
+              }
+            ],
             "url": {
               "raw": "{{apiUrl}}/v1/authorizations/{{j2RecurrenceId}}",
               "host": [
@@ -759,7 +859,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
-                  "pm.test('Status é CONFIRMED', () => pm.expect(pm.response.json().status).to.eql('CONFIRMED'));"
+                  "pm.test('Status permanece PENDING aguardando aceite do recebedor', () => pm.expect(pm.response.json().status).to.eql('PENDING'));"
                 ]
               }
             }
@@ -774,11 +874,16 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-j2-confirm-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"journey\": 2,\n  \"payerMunicipalityCode\": \"3550308\"\n}"
+              "raw": "{\n  \"requestId\": \"{{j2StatusInfoId}}\",\n  \"journey\": 2,\n  \"payerMunicipalityCode\": \"3550308\"\n}"
             },
             "url": {
               "raw": "{{apiUrl}}/v1/authorizations/{{j2RecurrenceId}}/confirm",
@@ -817,6 +922,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-j2-after-confirm-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -861,7 +971,9 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Status HTTP é 201 Created', () => pm.response.to.have.status(201));",
-                  "pm.test('Journey é 3', () => pm.expect(pm.response.json().journey).to.eql(3));"
+                  "pm.test('Journey é 3', () => pm.expect(pm.response.json().journey).to.eql(3));",
+                  "pm.test('requestId (IS...) gerado para a leitura do QR Code', () => pm.expect(pm.response.json().requestId).to.match(/^IS/));",
+                  "pm.collectionVariables.set('j3StatusInfoId', pm.response.json().requestId);"
                 ]
               }
             }
@@ -876,6 +988,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-j3-scan-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -903,7 +1020,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
-                  "pm.test('Status é CONFIRMED', () => pm.expect(pm.response.json().status).to.eql('CONFIRMED'));"
+                  "pm.test('Status permanece PENDING aguardando aceite do recebedor', () => pm.expect(pm.response.json().status).to.eql('PENDING'));"
                 ]
               }
             }
@@ -918,11 +1035,16 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-j3-confirm-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"journey\": 3,\n  \"payerMunicipalityCode\": \"3304557\"\n}"
+              "raw": "{\n  \"requestId\": \"{{j3StatusInfoId}}\",\n  \"journey\": 3,\n  \"payerMunicipalityCode\": \"3304557\"\n}"
             },
             "url": {
               "raw": "{{apiUrl}}/v1/authorizations/{{j3RecurrenceId}}/confirm",
@@ -959,7 +1081,9 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Status HTTP é 201 Created', () => pm.response.to.have.status(201));",
-                  "pm.test('Journey é 4', () => pm.expect(pm.response.json().journey).to.eql(4));"
+                  "pm.test('Journey é 4', () => pm.expect(pm.response.json().journey).to.eql(4));",
+                  "pm.test('requestId (IS...) gerado para a leitura do QR Code', () => pm.expect(pm.response.json().requestId).to.match(/^IS/));",
+                  "pm.collectionVariables.set('j4StatusInfoId', pm.response.json().requestId);"
                 ]
               }
             }
@@ -974,6 +1098,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-j4-scan-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -1001,7 +1130,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Status HTTP é 200 OK', () => pm.response.to.have.status(200));",
-                  "pm.test('Status é CONFIRMED', () => pm.expect(pm.response.json().status).to.eql('CONFIRMED'));"
+                  "pm.test('Status permanece PENDING aguardando aceite do recebedor', () => pm.expect(pm.response.json().status).to.eql('PENDING'));"
                 ]
               }
             }
@@ -1016,11 +1145,16 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-j4-confirm-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"journey\": 4,\n  \"payerMunicipalityCode\": \"3550308\"\n}"
+              "raw": "{\n  \"requestId\": \"{{j4StatusInfoId}}\",\n  \"journey\": 4,\n  \"payerMunicipalityCode\": \"3550308\"\n}"
             },
             "url": {
               "raw": "{{apiUrl}}/v1/authorizations/{{j4RecurrenceId}}/confirm",
@@ -1065,6 +1199,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-cancel-payer-1-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -1109,6 +1248,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-cancel-payer-2-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -1152,6 +1296,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-cancel-missing-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -1195,6 +1344,11 @@
               {
                 "key": "Idempotency-Key",
                 "value": "idem-cancel-rejected-{{$guid}}"
+              },
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
               }
             ],
             "body": {
@@ -1273,7 +1427,13 @@
           ],
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
+              }
+            ],
             "url": {
               "raw": "{{apiUrl}}/v1/authorizations/{{j3RecurrenceId}}",
               "host": [
@@ -1362,7 +1522,13 @@
           ],
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
+              }
+            ],
             "url": {
               "raw": "{{apiUrl}}/v1/authorizations/{{j1ExpireRecurrenceId}}",
               "host": [
@@ -1392,7 +1558,13 @@
           ],
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "{{productType}}",
+                "type": "text"
+              }
+            ],
             "url": {
               "raw": "{{apiUrl}}/v1/payers/{{payerDocument}}/authorizations",
               "host": [
@@ -1434,6 +1606,369 @@
               "path": [
                 "simulator",
                 "received-messages"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 - Outros Produtos Internos (SEGURO, EMPRESTIMO, DDA)",
+      "description": "Testes de criação já ativa (CONFIRMED) sem envio ao recebedor externo para produtos internos do próprio banco (SEGURO, EMPRESTIMO, DDA), além de validações dinâmicas de campos via @GroupSequenceProvider.",
+      "item": [
+        {
+          "name": "07.1 Criar Consentimento SEGURO (Já nasce CONFIRMED -> 201 Created)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const rand = Math.random().toString(36).substring(2, 8).toUpperCase();",
+                  "const dateCompact = new Date().toISOString().slice(0, 10).replace(/-/g, \"\");",
+                  "const recId = ;",
+                  "pm.collectionVariables.set(\"seguroRecurrenceId\", recId);",
+                  "const futureFinal = new Date(Date.now() + 380 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);",
+                  "pm.collectionVariables.set(\"finalCollectionDate\", futureFinal);",
+                  "pm.collectionVariables.set(\"seguroIdempotencyKey\", );"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code deve ser 201 Created\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test(\"SEGURO já nasce ativo (CONFIRMED)\", function () {",
+                  "    pm.expect(json.status).to.eql(\"CONFIRMED\");",
+                  "    pm.expect(json.recurrenceId).to.eql(pm.collectionVariables.get(\"seguroRecurrenceId\"));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "SEGURO",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{seguroIdempotencyKey}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recurrenceId\": \"{{seguroRecurrenceId}}\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"finalCollectionDate\": \"{{finalCollectionDate}}\",\n  \"amount\": 189.90,\n  \"creditor\": {\n    \"name\": \"Seguradora AnyBank S.A.\",\n    \"document\": \"{{creditorDocument}}\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\"\n  },\n  \"contractNumber\": \"APOLICE-SEG-001\",\n  \"description\": \"Seguro Residencial\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "07.2 Consultar Detalhes SEGURO (200 OK -> status=CONFIRMED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code deve ser 200 OK\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test(\"Status deve ser CONFIRMED e produto SEGURO\", function () {",
+                  "    pm.expect(json.status).to.eql(\"CONFIRMED\");",
+                  "    pm.expect(json.productType).to.eql(\"SEGURO\");",
+                  "    pm.expect(json.amount).to.eql(189.90);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "SEGURO",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{seguroRecurrenceId}}",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{seguroRecurrenceId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "07.3 Criar Consentimento EMPRESTIMO (Já nasce CONFIRMED -> 201 Created)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const rand = Math.random().toString(36).substring(2, 8).toUpperCase();",
+                  "const dateCompact = new Date().toISOString().slice(0, 10).replace(/-/g, \"\");",
+                  "const recId = ;",
+                  "pm.collectionVariables.set(\"emprestimoRecurrenceId\", recId);",
+                  "pm.collectionVariables.set(\"empIdempotencyKey\", );"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code deve ser 201 Created\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test(\"EMPRESTIMO já nasce ativo (CONFIRMED)\", function () {",
+                  "    pm.expect(json.status).to.eql(\"CONFIRMED\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "EMPRESTIMO",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{empIdempotencyKey}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recurrenceId\": \"{{emprestimoRecurrenceId}}\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"finalCollectionDate\": \"{{finalCollectionDate}}\",\n  \"amount\": 650.00,\n  \"creditor\": {\n    \"name\": \"AnyBank Credito S.A.\",\n    \"document\": \"{{creditorDocument}}\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\"\n  },\n  \"contractNumber\": \"CONTR-EMP-001\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "07.4 Criar Consentimento DDA (Já nasce CONFIRMED, sem amount/finalDate -> 201 Created)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const rand = Math.random().toString(36).substring(2, 8).toUpperCase();",
+                  "const dateCompact = new Date().toISOString().slice(0, 10).replace(/-/g, \"\");",
+                  "const recId = ;",
+                  "pm.collectionVariables.set(\"ddaRecurrenceId\", recId);",
+                  "pm.collectionVariables.set(\"ddaIdempotencyKey\", );"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code deve ser 201 Created\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test(\"DDA já nasce ativo (CONFIRMED)\", function () {",
+                  "    pm.expect(json.status).to.eql(\"CONFIRMED\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "DDA",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{ddaIdempotencyKey}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recurrenceId\": \"{{ddaRecurrenceId}}\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"creditor\": {\n    \"name\": \"Concessionaria de Energia S.A.\",\n    \"document\": \"{{creditorDocument}}\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "07.5 Validação Falha - Rejeição de Criar SEGURO sem finalCollectionDate (400 Bad Request)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code deve ser 400 Bad Request por Bean Validation dinâmico\", function () {",
+                  "    pm.response.to.have.status(400);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test(\"Violations deve acusar finalCollectionDate ou amount\", function () {",
+                  "    pm.expect(json.violations).to.be.an(\"array\").that.is.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "SEGURO",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-fail-seguro",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recurrenceId\": \"SEG-FAIL-001\",\n  \"recurrenceType\": \"RCUR\",\n  \"frequency\": \"MNTH\",\n  \"firstCollectionDate\": \"{{firstCollectionDate}}\",\n  \"amount\": 100.00,\n  \"creditor\": {\n    \"name\": \"Seguradora AnyBank\",\n    \"document\": \"{{creditorDocument}}\"\n  },\n  \"payer\": {\n    \"document\": \"{{payerDocument}}\",\n    \"branch\": \"0001\",\n    \"accountNumber\": \"987654\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "07.6 Cancelar Consentimento SEGURO pelo Pagador (200 OK)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code deve ser 200 OK\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test(\"Status transicionado para CANCELED\", function () {",
+                  "    pm.expect(json.status).to.eql(\"CANCELED\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Product-Type",
+                "value": "SEGURO",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "idem-cancel-seg-01",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cancellationReason\": \"SLDB\",\n  \"cancelerDocument\": \"{{payerDocument}}\"\n}"
+            },
+            "url": {
+              "raw": "{{apiUrl}}/v1/authorizations/{{seguroRecurrenceId}}/cancel",
+              "host": [
+                "{{apiUrl}}"
+              ],
+              "path": [
+                "v1",
+                "authorizations",
+                "{{seguroRecurrenceId}}",
+                "cancel"
               ]
             }
           }

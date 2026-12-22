@@ -11,10 +11,13 @@ import java.util.Optional;
 
 public interface Authorizations extends Repository<Authorization, RecurrenceId> {
 
+    List<Authorization> allOfRecurrenceId(RecurrenceId recurrenceId);
+
+    Optional<Authorization> ofRecurrenceAndRequestId(RecurrenceId recurrenceId, String requestId);
+
     Optional<Authorization> ofRecurrenceAndAccount(RecurrenceId recurrenceId, PayerAccount payerAccount);
 
     List<Authorization> byPayerDocumentAndStatus(Document payerDocument, AuthorizationStatus status);
 
     List<Authorization> expiredPendingBefore(Instant referenceTime, int limit);
 }
-

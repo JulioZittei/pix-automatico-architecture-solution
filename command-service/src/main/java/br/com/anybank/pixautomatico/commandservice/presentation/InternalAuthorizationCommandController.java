@@ -1,11 +1,9 @@
 package br.com.anybank.pixautomatico.commandservice.presentation;
 
 import br.com.anybank.pixautomatico.command.application.AcknowledgeAuthorizationCommandService;
+import br.com.anybank.pixautomatico.command.application.AuthorizationCommandUseCaseFactory;
 import br.com.anybank.pixautomatico.command.application.CancelAuthorizationCommandService;
-import br.com.anybank.pixautomatico.command.application.ConfirmAuthorizationCommandService;
 import br.com.anybank.pixautomatico.command.application.ReceiveAuthorizationRequestCommandService;
-import br.com.anybank.pixautomatico.command.application.RejectAuthorizationCommandService;
-import br.com.anybank.pixautomatico.command.application.UpsertQrCodeAuthorizationCommandService;
 import br.com.anybank.pixautomatico.command.application.dto.AuthorizationCommandOutput;
 import br.com.anybank.pixautomatico.command.application.dto.CommandExecutionResult;
 import br.com.anybank.pixautomatico.commandservice.presentation.dto.ConfirmCommandRequest;
@@ -15,6 +13,8 @@ import br.com.anybank.pixautomatico.commandservice.presentation.dto.ReceiveAutho
 import br.com.anybank.pixautomatico.commandservice.presentation.dto.ReceiverAcknowledgementCommandRequest;
 import br.com.anybank.pixautomatico.commandservice.presentation.dto.ReceiverCancellationCommandRequest;
 import br.com.anybank.pixautomatico.commandservice.presentation.dto.RejectCommandRequest;
+import br.com.anybank.pixautomatico.commandservice.presentation.validation.ProductGroupSequenceSupport;
+import br.com.anybank.pixautomatico.domain.model.commons.ProductType;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -35,9 +35,7 @@ public class InternalAuthorizationCommandController {
     private static final String REPLAY_HEADER = "X-Idempotent-Replay";
 
     private final ReceiveAuthorizationRequestCommandService receiveService;
-    private final UpsertQrCodeAuthorizationCommandService qrCodeService;
-    private final ConfirmAuthorizationCommandService confirmService;
-    private final RejectAuthorizationCommandService rejectService;
+    private final AuthorizationCommandUseCaseFactory commandUseCaseFactory;
     private final CancelAuthorizationCommandService cancelService;
     private final AcknowledgeAuthorizationCommandService acknowledgeService;
 
@@ -50,37 +48,57 @@ public class InternalAuthorizationCommandController {
 
     @PostMapping("/authorizations")
     public ResponseEntity<AuthorizationCommandOutput> upsertQrCode(
+            @RequestHeader(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER) String productType,
             @RequestHeader(IDEMPOTENCY_HEADER) String idempotencyKey,
             @Valid @RequestBody QrCodeCommandRequest request
     ) {
-        return toResponse(qrCodeService.execute(request.toInput(idempotencyKey)), HttpStatus.CREATED);
+        ProductType resolvedProduct = ProductType.fromHeader(productType);
+        return toResponse(
+                commandUseCaseFactory.forCreation(resolvedProduct).execute(request.toInput(idempotencyKey)),
+                HttpStatus.CREATED
+        );
     }
 
     @PostMapping("/authorizations/{recurrenceId}/confirm")
     public ResponseEntity<AuthorizationCommandOutput> confirmAuthorization(
             @PathVariable String recurrenceId,
+            @RequestHeader(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER) String productType,
             @RequestHeader(IDEMPOTENCY_HEADER) String idempotencyKey,
             @Valid @RequestBody ConfirmCommandRequest request
     ) {
-        return toResponse(confirmService.execute(request.toInput(idempotencyKey, recurrenceId)), HttpStatus.OK);
+        ProductType resolvedProduct = ProductType.fromHeader(productType);
+        return toResponse(
+                commandUseCaseFactory.forConfirmation(resolvedProduct).execute(request.toInput(idempotencyKey, recurrenceId)),
+                HttpStatus.OK
+        );
     }
 
     @PostMapping("/authorizations/{recurrenceId}/reject")
     public ResponseEntity<AuthorizationCommandOutput> rejectAuthorization(
             @PathVariable String recurrenceId,
+            @RequestHeader(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER) String productType,
             @RequestHeader(IDEMPOTENCY_HEADER) String idempotencyKey,
             @Valid @RequestBody RejectCommandRequest request
     ) {
-        return toResponse(rejectService.execute(request.toInput(idempotencyKey, recurrenceId)), HttpStatus.OK);
+        ProductType resolvedProduct = ProductType.fromHeader(productType);
+        return toResponse(
+                commandUseCaseFactory.forRejection(resolvedProduct).execute(request.toInput(idempotencyKey, recurrenceId)),
+                HttpStatus.OK
+        );
     }
 
     @PostMapping("/authorizations/{recurrenceId}/cancel")
     public ResponseEntity<AuthorizationCommandOutput> cancelByPayer(
             @PathVariable String recurrenceId,
+            @RequestHeader(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER) String productType,
             @RequestHeader(IDEMPOTENCY_HEADER) String idempotencyKey,
             @Valid @RequestBody PayerCancelCommandRequest request
     ) {
-        return toResponse(cancelService.cancelByPayer(request.toInput(idempotencyKey, recurrenceId)), HttpStatus.OK);
+        ProductType resolvedProduct = ProductType.fromHeader(productType);
+        return toResponse(
+                commandUseCaseFactory.forPayerCancellation(resolvedProduct).cancelByPayer(request.toInput(idempotencyKey, recurrenceId)),
+                HttpStatus.OK
+        );
     }
 
     @PostMapping("/receiver-cancellations")

@@ -79,7 +79,7 @@ class CqrsHttpAndSqsFlowIT {
             int statusCode = path.endsWith("/confirm") || path.endsWith("/reject") || path.endsWith("/cancel")
                     ? 200
                     : 201;
-            byte[] resp = "{\"recurrenceId\":\"RR1234567820260501ABCDEFGHIJK\",\"status\":\"PENDING\"}"
+            byte[] resp = "{\"productType\":\"PIX_AUTOMATICO\",\"recurrenceId\":\"RR1234567820260501ABCDEFGHIJK\",\"status\":\"PENDING\"}"
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.getResponseHeaders().add("X-Idempotent-Replay", "false");
@@ -90,7 +90,7 @@ class CqrsHttpAndSqsFlowIT {
         });
         mockDownstreamServer.createContext("/internal/v1/queries", exchange -> {
             recordedPaths.add(exchange.getRequestURI().getPath());
-            byte[] resp = "{\"recurrenceId\":\"RR1234567820260501ABCDEFGHIJK\",\"status\":\"PENDING\"}"
+            byte[] resp = "{\"productType\":\"PIX_AUTOMATICO\",\"recurrenceId\":\"RR1234567820260501ABCDEFGHIJK\",\"status\":\"PENDING\"}"
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, resp.length);
@@ -126,6 +126,7 @@ class CqrsHttpAndSqsFlowIT {
 
         assertThatThrownBy(() -> client.post()
                 .uri("/v1/authorizations")
+                .header("X-Product-Type", "PIX_AUTOMATICO")
                 .header("Idempotency-Key", "idem-http-it-invalid")
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("{\"journey\": 2}")
@@ -137,6 +138,7 @@ class CqrsHttpAndSqsFlowIT {
 
         var qrResponse = client.post()
                 .uri("/v1/authorizations")
+                .header("X-Product-Type", "PIX_AUTOMATICO")
                 .header("Idempotency-Key", "idem-http-it-qr")
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("""
@@ -158,15 +160,17 @@ class CqrsHttpAndSqsFlowIT {
 
         var postResponse = client.post()
                 .uri("/v1/authorizations/RR1234567820260501ABCDEFGHIJK/confirm")
+                .header("X-Product-Type", "PIX_AUTOMATICO")
                 .header("Idempotency-Key", "idem-http-it-1")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body("{\"journey\":1,\"payerMunicipalityCode\":\"3550308\"}")
+                .body("{\"requestId\":\"SC1234567820260501ABCDEFGHIJK\",\"journey\":1,\"payerMunicipalityCode\":\"3550308\"}")
                 .retrieve()
                 .toBodilessEntity();
         assertThat(postResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
 
         var getResponse = client.get()
                 .uri("/v1/authorizations/RR1234567820260501ABCDEFGHIJK")
+                .header("X-Product-Type", "PIX_AUTOMATICO")
                 .retrieve()
                 .toEntity(String.class);
         assertThat(getResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -199,4 +203,3 @@ class CqrsHttpAndSqsFlowIT {
         );
     }
 }
-

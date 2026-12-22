@@ -13,7 +13,6 @@ public record Creditor(String name, Document document, Ispb ispb) {
         if (!document.isCnpj()) {
             throw new DomainValidationException("Creditor document must be a valid CNPJ", RejectionReason.AP04);
         }
-        FieldValidations.requireNonNull(ispb, "creditor.ispb", RejectionReason.CH16);
     }
 
     public String documentValue() {
@@ -21,7 +20,6 @@ public record Creditor(String name, Document document, Ispb ispb) {
     }
 
     public String ispbValue() {
-        return ispb.value();
+        return ispb == null ? null : ispb.value();
     }
 }
-

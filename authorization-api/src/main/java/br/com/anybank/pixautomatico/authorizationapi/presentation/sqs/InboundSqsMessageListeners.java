@@ -41,8 +41,8 @@ public class InboundSqsMessageListeners {
                     rawPayload,
                     ReceiverCancellationInboundPayload.class
             );
-            log.info("Consumed inbound cancellation request recurrenceId={} cancellationId={}",
-                    payload.recurrenceId(), payload.cancellationId());
+            log.info("Consumed inbound cancellation request recurrenceId={} requestId={} cancellationId={}",
+                    payload.recurrenceId(), payload.requestId(), payload.cancellationId());
             commandClient.cancelByReceiver(payload.toCommandDto());
         });
     }

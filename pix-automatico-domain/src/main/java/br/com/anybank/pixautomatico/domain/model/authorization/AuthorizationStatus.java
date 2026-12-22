@@ -5,14 +5,6 @@ public enum AuthorizationStatus {
     CONFIRMED,
     REJECTED,
     CANCELED,
-    EXPIRED;
-
-    public boolean isActive() {
-        return this == PENDING || this == CONFIRMED;
-    }
-
-    public boolean canCancel() {
-        return this == PENDING || this == CONFIRMED;
-    }
+    EXPIRED
 }
 

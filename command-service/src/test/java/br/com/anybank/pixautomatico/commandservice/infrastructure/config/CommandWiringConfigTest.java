@@ -1,8 +1,11 @@
 package br.com.anybank.pixautomatico.commandservice.infrastructure.config;
 
+import br.com.anybank.pixautomatico.domain.model.commons.ProductType;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import tools.jackson.databind.json.JsonMapper;
+
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -32,11 +35,29 @@ class CommandWiringConfigTest {
             var msgFactory = config.outboundMessageFactory(mapper);
             var clock = config.systemClock();
 
-            assertThat(config.receiveAuthorizationRequestCommandService(repo, uow, msgFactory, clock)).isNotNull();
-            assertThat(config.upsertQrCodeAuthorizationCommandService(repo, uow, clock)).isNotNull();
-            assertThat(config.confirmAuthorizationCommandService(repo, uow, msgFactory, clock)).isNotNull();
-            assertThat(config.rejectAuthorizationCommandService(repo, uow, msgFactory, clock)).isNotNull();
-            assertThat(config.cancelAuthorizationCommandService(repo, uow, msgFactory, clock)).isNotNull();
+            var receive = config.receiveAuthorizationRequestCommandService(repo, uow, msgFactory, clock);
+            var pixCreate = config.upsertQrCodeAuthorizationCommandService(repo, uow, clock);
+            var ddaCreate = config.ddaCreateAuthorizationCommandService(repo, uow, clock);
+            var seguroCreate = config.seguroCreateAuthorizationCommandService(repo, uow, clock);
+            var emprestimoCreate = config.emprestimoCreateAuthorizationCommandService(repo, uow, clock);
+            var confirm = config.confirmAuthorizationCommandService(repo, uow, msgFactory, clock);
+            var reject = config.rejectAuthorizationCommandService(repo, uow, msgFactory, clock);
+            var pixCancel = config.cancelAuthorizationCommandService(repo, uow, msgFactory, clock);
+            var ddaCancel = config.ddaCancelAuthorizationCommandService(repo, uow, clock);
+            var seguroCancel = config.seguroCancelAuthorizationCommandService(repo, uow, clock);
+            var emprestimoCancel = config.emprestimoCancelAuthorizationCommandService(repo, uow, clock);
+            var factory = config.authorizationCommandUseCaseFactory(
+                    List.of(pixCreate, ddaCreate, seguroCreate, emprestimoCreate),
+                    List.of(pixCancel, ddaCancel, seguroCancel, emprestimoCancel),
+                    List.of(confirm),
+                    List.of(reject)
+            );
+
+            assertThat(receive).isNotNull();
+            assertThat(factory.forCreation(ProductType.PIX_AUTOMATICO)).isSameAs(pixCreate);
+            assertThat(factory.forCreation(ProductType.DDA)).isSameAs(ddaCreate);
+            assertThat(factory.forCreation(ProductType.SEGURO)).isSameAs(seguroCreate);
+            assertThat(factory.forCreation(ProductType.EMPRESTIMO)).isSameAs(emprestimoCreate);
             assertThat(config.acknowledgeAuthorizationCommandService(repo, uow, msgFactory, clock)).isNotNull();
             assertThat(config.expireAuthorizationCommandService(repo, uow, clock)).isNotNull();
         }
@@ -57,4 +78,3 @@ class CommandWiringConfigTest {
         }
     }
 }
-

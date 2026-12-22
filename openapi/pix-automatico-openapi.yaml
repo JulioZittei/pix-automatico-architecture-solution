@@ -49,6 +49,7 @@ paths:
       servers:
         - url: http://localhost:8080
       parameters:
+        - $ref: '#/components/parameters/ProductTypeHeader'
         - $ref: '#/components/parameters/PayerDocumentPath'
         - $ref: '#/components/parameters/AuthorizationStatusQuery'
       responses:
@@ -96,12 +97,23 @@ paths:
         - Consultas (Queries)
       summary: Consultar detalhes de uma autorização por recurrenceId
       description: |
-        Retorna todos os atributos e metadados de auditoria de uma autorização recorrente através de leitura direta `GetItem` O(1) (`PK = recurrenceUuid`, `SK = recurrenceId`) no `query-service`.
+        Retorna os atributos de uma autorização recorrente consultando a partição `recurrenceUuid` da tabela `pix-authorizations-state` (`PK = recurrenceUuid`, `SK = requestId`).
+        - Sem `requestId`: retorna o item canônico da recorrência (prioridade: `CONFIRMED` > `PENDING` com confirmação despachada > `PENDING` > demais, mais recente).
+        - Com `?requestId=SC...|IS...`: retorna exatamente a linha daquela solicitação/leitura (`GetItem` O(1)), inclusive históricas (`CANCELED`).
       operationId: getAuthorizationById
       servers:
         - url: http://localhost:8080
       parameters:
+        - $ref: '#/components/parameters/ProductTypeHeader'
         - $ref: '#/components/parameters/RecurrenceIdPath'
+        - name: requestId
+          in: query
+          required: false
+          description: Identificador da solicitação (`SC...`, Jornada 1) ou da leitura de QR Code (`IS...`, Jornadas 2–4 e produtos internos) — Sort Key da tabela de estado.
+          schema:
+            type: string
+            pattern: '^(SC|IS)[0-9A-Z]{8}[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[a-zA-Z0-9]{11}$'
+          example: SC1234567820260501REQ00000001
       responses:
         '200':
           description: Detalhes completos da autorização encontrados.
@@ -153,22 +165,26 @@ paths:
         - Autorizações QR Code (Jornadas 2, 3 e 4)
       summary: Registrar ou atualizar leitura de QR Code (Jornadas 2, 3 e 4)
       description: |
-        Registra uma autorização `PENDING` a partir da leitura de um QR Code nas **Jornadas 2, 3 ou 4** (fluxos sem `requestId`).
+        Registra uma autorização `PENDING` a partir da leitura de um QR Code nas **Jornadas 2, 3 ou 4** (fluxos sem solicitação `SC...`).
+        - **Cada leitura gera um novo `StatusInformationId` (`IS...`)**, devolvido em `requestId` na resposta e gravado como Sort Key. Ele é **obrigatório** no `/confirm` subsequente.
+        - **Linha única por recorrência**: na releitura enquanto `PENDING`, a linha anterior (`IS...antigo`) é removida e a nova (`IS...novo`) inserida atomicamente (`TransactWriteItems` com `Delete + Put + evento Outbox`). Cada leitura gera evento analítico no Data Mesh.
+        - Para `DDA`, `SEGURO` e `EMPRESTIMO` também é gerado um `IS...` para compor a Sort Key; a autorização já nasce `CONFIRMED`.
         - Caso o `recurrenceId` ainda não exista, cria a autorização com status `PENDING` (`201 Created`).
         - Caso o `recurrenceId` já exista e esteja com status `PENDING`, **atualiza** os dados da recorrência (`201 Created`) e grava o evento `AUTHORIZATION_QR_CODE_RESCANNED`.
         - Caso o `recurrenceId` já esteja `CONFIRMED`, `REJECTED`, `CANCELED` ou `EXPIRED`, retorna `409 Conflict`.
         - **Regra de Valor**: `amount` (valor fixo) e `maximumAmountFloor` (piso de valor máximo) são mutuamente exclusivos — informe no máximo um deles.
-      operationId: createOrUpdateQrCodeAuthorization
+      operationId: createAuthorization
       servers:
         - url: http://localhost:8080
       parameters:
+        - $ref: '#/components/parameters/ProductTypeHeader'
         - $ref: '#/components/parameters/IdempotencyKeyHeader'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/QrCodeScanRequest'
+              $ref: '#/components/schemas/AuthorizationRequest'
             examples:
               jornada2ValorFixo:
                 summary: Jornada 2 — QR Code com valor fixo (amount)
@@ -251,6 +267,7 @@ paths:
                     recurrenceId: RR1234567820260501ABCDEFGHIJK
                     recurrenceUuid: a290b9a9-2437-3667-9c1d-4d0cb7305638
                     accountUuid: 8411f16a-66b1-3c39-a772-975d241c695a
+                    requestId: IS8765432120260501QRSCAN0001
                     journey: 2
                     status: PENDING
                     updatedAt: '2026-05-01T12:00:00Z'
@@ -268,12 +285,15 @@ paths:
       summary: Confirmar autorização pendente (Jornadas 1, 2, 3 e 4)
       description: |
         Registra a confirmação (consentimento) do pagador para uma autorização atualmente em estado `PENDING` (unificando as **Jornadas 1, 2, 3 e 4**).
+        - **`requestId` obrigatório**: `SC...` da solicitação (Jornada 1) ou `IS...` retornado pela última leitura do QR Code (Jornadas 2–4).
+        - Apenas um contrato por `recurrenceId` pode ser ativado. Se houver solicitação de Jornada 1 `PENDING` e outra jornada for ativada, o PSP Recebedor cancela automaticamente a solicitação J1 (`SLCR`, com `requestId`).
         - Na confirmação do pagador, a autorização permanece em `PENDING` e registra o evento `AUTHORIZATION_CONFIRMATION_SENT` no Outbox, enviando a mensagem `AuthorizationResponse` (`accepted=true`, `mandateStatus=CFDB`) para a fila `authorization-response-outbound`.
         - Quando o PSP Recebedor responde com aceite em `authorization-response-inbound`, o status muda para `CONFIRMED` (`AUTHORIZATION_CONFIRMED`). Se o recebedor rejeitar, muda para `REJECTED` (`AUTHORIZATION_REJECTED_BY_RECEIVER`).
       operationId: confirmAuthorization
       servers:
         - url: http://localhost:8080
       parameters:
+        - $ref: '#/components/parameters/ProductTypeHeader'
         - $ref: '#/components/parameters/RecurrenceIdPath'
         - $ref: '#/components/parameters/IdempotencyKeyHeader'
       requestBody:
@@ -286,11 +306,13 @@ paths:
               confirmarJornada1:
                 summary: Confirmação de Solicitação da Jornada 1
                 value:
+                  requestId: SC1234567820260501REQ00000001
                   journey: 1
                   payerMunicipalityCode: '3550308'
               confirmarJornada2:
                 summary: Efetivação de QR Code da Jornada 2
                 value:
+                  requestId: IS8765432120260501QRSCAN0001
                   journey: 2
                   payerMunicipalityCode: '3550308'
       responses:
@@ -331,7 +353,7 @@ paths:
         - Decisão e Ciclo de Vida (Comandos)
       summary: Rejeitar solicitação de autorização (Jornada 1)
       description: |
-        Permite ao pagador rejeitar explicitamente uma solicitação de autorização `PENDING` da **Jornada 1**.
+        Permite ao pagador rejeitar explicitamente uma solicitação de autorização `PENDING` da **Jornada 1** identificada pelo `requestId` (`SC...`, obrigatório).
         - Motivos permitidos para rejeição pelo usuário pagador:
           - `AP13`: Recorrência não reconhecida pelo usuário pagador.
           - `AP14`: Usuário pagador optou por não autorizar a recorrência.
@@ -340,6 +362,7 @@ paths:
       servers:
         - url: http://localhost:8080
       parameters:
+        - $ref: '#/components/parameters/ProductTypeHeader'
         - $ref: '#/components/parameters/RecurrenceIdPath'
         - $ref: '#/components/parameters/IdempotencyKeyHeader'
       requestBody:
@@ -352,11 +375,13 @@ paths:
               rejeicaoNaoReconhecida:
                 summary: Rejeição pelo pagador — Não reconhecida (AP13)
                 value:
+                  requestId: SC1234567820260501REQ00000001
                   journey: 1
                   rejectionReason: AP13
               rejeicaoRecusada:
                 summary: Rejeição pelo pagador — Não autorizada (AP14)
                 value:
+                  requestId: SC1234567820260501REQ00000001
                   journey: 1
                   rejectionReason: AP14
       responses:
@@ -409,6 +434,7 @@ paths:
       servers:
         - url: http://localhost:8080
       parameters:
+        - $ref: '#/components/parameters/ProductTypeHeader'
         - $ref: '#/components/parameters/RecurrenceIdPath'
         - $ref: '#/components/parameters/IdempotencyKeyHeader'
       requestBody:
@@ -542,6 +568,12 @@ paths:
                 value:
                   recurrenceId: RR1234567820260501ABCDEFGHIJK
                   cancellationReason: SLCR
+              cancelamentoSolicitacaoEspecifica:
+                summary: Cancelamento de uma solicitação J1 específica (requestId)
+                value:
+                  recurrenceId: RR1234567820260501ABCDEFGHIJK
+                  requestId: SC1234567820260501REQ00000001
+                  cancellationReason: SLCR
       responses:
         '201':
           description: Estímulo publicado na fila `cancellation-request-inbound`.
@@ -592,17 +624,34 @@ paths:
 
 components:
   parameters:
+    ProductTypeHeader:
+      name: X-Product-Type
+      in: header
+      required: true
+      description: |
+        Tipo do produto recorrente (`PIX_AUTOMATICO`, `DDA`, `SEGURO`, `EMPRESTIMO`).
+        - `PIX_AUTOMATICO`: Consentimento do Pix Automático (cria `PENDING` em `/v1/authorizations` e comunica o PSP Recebedor via SQS).
+        - `DDA`, `SEGURO`, `EMPRESTIMO`: Consentimentos internos do próprio banco (já nascem ativos com `status = CONFIRMED` em `/v1/authorizations` sem envio ao recebedor externo).
+      schema:
+        type: string
+        enum:
+          - PIX_AUTOMATICO
+          - DDA
+          - SEGURO
+          - EMPRESTIMO
+      example: PIX_AUTOMATICO
+
     RecurrenceIdPath:
       name: recurrenceId
       in: path
       required: true
       description: |
-        Identificador único da recorrência com 29 caracteres (`RR` ou `RN` + 8 caracteres do ISPB + data `yyyyMMdd` + 11 caracteres alfanuméricos).
+        Identificador único da recorrência (`RR`/`RN` de 29 caracteres para `PIX_AUTOMATICO`, ou `1..64` caracteres alfanuméricos/hífen para `DDA`, `SEGURO`, `EMPRESTIMO`).
       schema:
         type: string
-        minLength: 29
-        maxLength: 29
-        pattern: '^[RC][RN][0-9A-Z]{8}[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[a-zA-Z0-9]{11}$'
+        minLength: 1
+        maxLength: 64
+        pattern: '^[a-zA-Z0-9_-]{1,64}$'
       example: RR1234567820260501ABCDEFGHIJK
 
     PayerDocumentPath:
@@ -820,18 +869,16 @@ components:
           description: CPF ou CNPJ do solicitante do cancelamento.
           example: '52998224725'
 
-    QrCodeScanRequest:
+    AuthorizationRequest:
       type: object
-      description: Payload de criação ou atualização de autorização `PENDING` via leitura de QR Code (Jornadas 2, 3 e 4).
+      description: Payload de criação de autorização recorrente (`PIX_AUTOMATICO` nasce `PENDING` nas Jornadas 2, 3 e 4; `DDA`, `SEGURO` e `EMPRESTIMO` já nascem ativos `CONFIRMED`).
       required:
-        - journey
         - recurrenceId
         - recurrenceType
         - frequency
         - firstCollectionDate
         - creditor
         - payer
-        - contractNumber
       properties:
         journey:
           type: integer
@@ -901,8 +948,14 @@ components:
       type: object
       description: Payload para confirmação/efetivação de uma autorização `PENDING` (Jornadas 1 a 4).
       required:
+        - requestId
         - journey
       properties:
+        requestId:
+          type: string
+          pattern: '^(SC|IS)[0-9A-Z]{8}[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[a-zA-Z0-9]{11}$'
+          description: '`SC...` da solicitação (Jornada 1) ou `IS...` da última leitura do QR Code (Jornadas 2–4).'
+          example: SC1234567820260501REQ00000001
         journey:
           type: integer
           minimum: 1
@@ -924,9 +977,15 @@ components:
       type: object
       description: Payload para rejeição pelo usuário pagador de uma solicitação `PENDING` da Jornada 1.
       required:
+        - requestId
         - journey
         - rejectionReason
       properties:
+        requestId:
+          type: string
+          pattern: '^SC[0-9A-Z]{8}[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[a-zA-Z0-9]{11}$'
+          description: Identificador da solicitação da Jornada 1 a ser rejeitada.
+          example: SC1234567820260501REQ00000001
         journey:
           type: integer
           minimum: 1
@@ -983,7 +1042,7 @@ components:
           example: 8411f16a-66b1-3c39-a772-975d241c695a
         requestId:
           type: string
-          description: Identificador da solicitação da Jornada 1 (`SC...`, presente quando aplicável).
+          description: Sort Key da linha de estado — `SC...` (solicitação da Jornada 1) ou `IS...` (leitura de QR Code / produtos internos).
           example: SC1234567820260501REQ00000001
         journey:
           type: integer
@@ -1048,6 +1107,10 @@ components:
           type: string
           format: uuid
           example: a290b9a9-2437-3667-9c1d-4d0cb7305638
+        requestId:
+          type: string
+          description: Sort Key da linha (`SC...` ou `IS...`).
+          example: IS8765432120260501QRSCAN0001
         journey:
           type: integer
           enum:
@@ -1306,6 +1369,10 @@ components:
         cancellationId:
           type: string
           example: IC1234567820260501CAN00000001
+        requestId:
+          type: string
+          description: Opcional — cancela somente a solicitação J1 indicada (`SC...`), preservando as demais linhas da recorrência.
+          example: SC1234567820260501REQ00000001
         cancellationReason:
           type: string
           enum:

@@ -7,6 +7,7 @@ public record ReceiverCancellationInboundPayload(
         String senderIspb,
         String cancellationId,
         String recurrenceId,
+        String requestId,
         String cancellationReason,
         String cancelerDocument,
         PartyCancelerDto canceler,
@@ -21,6 +22,7 @@ public record ReceiverCancellationInboundPayload(
                 senderIspb,
                 cancellationId,
                 recurrenceId,
+                requestId,
                 cancellationReason,
                 resolvedDoc,
                 canceledAt

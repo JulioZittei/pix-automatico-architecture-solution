@@ -2,6 +2,7 @@ package br.com.anybank.pixautomatico.authorizationapi.infrastructure.client;
 
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.AuthorizationDetailResponse;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.AuthorizationSummaryResponse;
+import br.com.anybank.pixautomatico.authorizationapi.presentation.validation.ProductGroupSequenceSupport;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Component;
@@ -23,21 +24,25 @@ public class QueryServiceClient {
         this.restClient = restClient;
     }
 
-    public AuthorizationDetailResponse getAuthorization(String recurrenceId) {
+    public AuthorizationDetailResponse getAuthorization(String productType, String recurrenceId, String requestId) {
         return restClient.get()
-                .uri("/internal/v1/queries/authorizations/{recurrenceId}", recurrenceId)
+                .uri(uriBuilder -> uriBuilder
+                        .path("/internal/v1/queries/authorizations/{recurrenceId}")
+                        .queryParamIfPresent("requestId", Optional.ofNullable(requestId).filter(s -> !s.isBlank()))
+                        .build(recurrenceId))
+                .header(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER, productType)
                 .retrieve()
                 .body(AuthorizationDetailResponse.class);
     }
 
-    public List<AuthorizationSummaryResponse> listByPayer(String payerDocument, String status) {
+    public List<AuthorizationSummaryResponse> listByPayer(String productType, String payerDocument, String status) {
         return restClient.get()
                 .uri(uriBuilder -> uriBuilder
                         .path("/internal/v1/queries/payers/{payerDocument}/authorizations")
                         .queryParamIfPresent("status", Optional.ofNullable(status).filter(s -> !s.isBlank()))
                         .build(payerDocument))
+                .header(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER, productType)
                 .retrieve()
                 .body(SUMMARY_LIST_TYPE);
     }
 }
-
