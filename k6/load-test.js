@@ -57,6 +57,7 @@ export default function () {
   const scanRes = http.post(`${BASE_URL}/v1/authorizations`, qrPayload, {
     headers: {
       'Content-Type': 'application/json',
+      'X-Product-Type': 'PIX_AUTOMATICO',
       'Idempotency-Key': idemScan,
     },
   });
@@ -67,6 +68,7 @@ export default function () {
   const retryRes = http.post(`${BASE_URL}/v1/authorizations`, qrPayload, {
     headers: {
       'Content-Type': 'application/json',
+      'X-Product-Type': 'PIX_AUTOMATICO',
       'Idempotency-Key': idemScan,
     },
   });
@@ -74,7 +76,11 @@ export default function () {
     'Idempotent retry status is 201': (r) => r.status === 201,
   });
 
-  const getRes = http.get(`${BASE_URL}/v1/authorizations/${recurrenceId}`);
+  const getRes = http.get(`${BASE_URL}/v1/authorizations/${recurrenceId}`, {
+    headers: {
+      'X-Product-Type': 'PIX_AUTOMATICO',
+    },
+  });
   check(getRes, {
     'GET detail status is 200': (r) => r.status === 200,
   });

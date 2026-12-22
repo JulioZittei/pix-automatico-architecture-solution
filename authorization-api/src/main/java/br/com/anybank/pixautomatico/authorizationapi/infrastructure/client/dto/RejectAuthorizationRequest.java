@@ -7,6 +7,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 
 public record RejectAuthorizationRequest(
+        @NotBlank @Pattern(regexp = RequestValidationPatterns.REQUEST_ID) String requestId,
         @NotNull @Min(1) @Max(1) Integer journey,
         @NotBlank @Pattern(regexp = RequestValidationPatterns.USER_REJECTION_REASON) String rejectionReason
 ) {

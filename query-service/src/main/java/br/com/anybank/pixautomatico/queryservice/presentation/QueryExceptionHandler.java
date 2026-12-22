@@ -5,6 +5,7 @@ import br.com.anybank.pixautomatico.domain.model.DomainValidationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -18,8 +19,8 @@ public class QueryExceptionHandler {
         return createProblem(HttpStatus.NOT_FOUND, "Authorization Not Found", ex.getMessage());
     }
 
-    @ExceptionHandler(DomainValidationException.class)
-    public ProblemDetail handleBadRequest(DomainValidationException ex) {
+    @ExceptionHandler({DomainValidationException.class, MissingRequestHeaderException.class})
+    public ProblemDetail handleBadRequest(Exception ex) {
         return createProblem(HttpStatus.BAD_REQUEST, "Invalid Query Request", ex.getMessage());
     }
 
@@ -30,4 +31,3 @@ public class QueryExceptionHandler {
         return problem;
     }
 }
-

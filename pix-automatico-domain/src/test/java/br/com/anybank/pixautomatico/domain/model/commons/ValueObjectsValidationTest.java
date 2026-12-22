@@ -22,8 +22,9 @@ class ValueObjectsValidationTest {
             "CN999999992025123100000000001"
     })
     void should_CreateRecurrenceId_When_FormatMatchesBacenPattern(String validValue) {
-        RecurrenceId id = new RecurrenceId(validValue);
+        RecurrenceId id = RecurrenceId.forPixAutomatico(validValue);
         assertThat(id.value()).isEqualTo(validValue);
+        assertThat(id.isBacenPixFormat()).isTrue();
         assertThat(id.toString()).isEqualTo(validValue);
     }
 
@@ -38,7 +39,7 @@ class ValueObjectsValidationTest {
     })
     void should_ThrowDomainValidationException_When_RecurrenceIdIsInvalid(String invalidValue) {
         assertThatExceptionOfType(DomainValidationException.class)
-                .isThrownBy(() -> new RecurrenceId(invalidValue));
+                .isThrownBy(() -> RecurrenceId.forPixAutomatico(invalidValue));
     }
 
     @Test

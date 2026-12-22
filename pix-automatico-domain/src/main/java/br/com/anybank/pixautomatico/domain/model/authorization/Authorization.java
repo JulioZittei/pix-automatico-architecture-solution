@@ -13,56 +13,66 @@ import br.com.anybank.pixautomatico.domain.model.commons.Debtor;
 import br.com.anybank.pixautomatico.domain.model.commons.DeterministicUuid;
 import br.com.anybank.pixautomatico.domain.model.commons.Document;
 import br.com.anybank.pixautomatico.domain.model.commons.Frequency;
+import br.com.anybank.pixautomatico.domain.model.commons.Ispb;
 import br.com.anybank.pixautomatico.domain.model.commons.JourneyType;
 import br.com.anybank.pixautomatico.domain.model.commons.MunicipalityCode;
 import br.com.anybank.pixautomatico.domain.model.commons.Payer;
+import br.com.anybank.pixautomatico.domain.model.commons.ProductType;
 import br.com.anybank.pixautomatico.domain.model.commons.RecurrenceId;
 import br.com.anybank.pixautomatico.domain.model.commons.RecurrenceType;
 import br.com.anybank.pixautomatico.domain.model.commons.RejectionReason;
 import br.com.anybank.pixautomatico.domain.model.commons.RequestId;
+import br.com.anybank.pixautomatico.domain.model.commons.StatusInformationId;
 import lombok.Builder;
 
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
-public class Authorization implements AggregateRoot<RecurrenceId> {
+public sealed abstract class Authorization implements AggregateRoot<RecurrenceId>
+        permits PixAutomaticoAuthorization, DdaAuthorization, SeguroAuthorization, EmprestimoAuthorization {
 
-    private static final Duration MAX_REQUEST_EXPIRATION_WINDOW = Duration.ofDays(30);
+    protected static final Ispb DEFAULT_INTERNAL_ISPB = new Ispb("11111111");
 
-    private RecurrenceId id;
-    private RequestId requestId;
-    private JourneyType journey;
-    private AuthorizationStatus status;
-    private RecurrenceType recurrenceType;
-    private Frequency frequency;
-    private CollectionDates collectionDates;
-    private boolean mandatory;
-    private AmountPolicy amountPolicy;
-    private Creditor creditor;
-    private Payer payer;
-    private Debtor debtor;
-    private ContractReference contractReference;
-    private MunicipalityCode payerMunicipalityCode;
-    private RejectionReason rejectionReason;
-    private CancellationReason cancellationReason;
-    private Document cancelerDocument;
-    private Instant recurrenceCreatedAt;
-    private Instant requestCreatedAt;
-    private Instant requestExpiresAt;
-    private Instant updatedAt;
-    private Instant authorizedAt;
-    private Instant canceledAt;
-    private Long version;
+    protected ProductType productType;
+    protected RecurrenceId id;
+    protected RequestId requestId;
+    protected StatusInformationId statusInformationId;
+    protected StatusInformationId confirmationStatusInformationId;
+    protected String replacedSortKeyValue;
+    protected JourneyType journey;
+    protected AuthorizationState state;
+    protected RecurrenceType recurrenceType;
+    protected Frequency frequency;
+    protected CollectionDates collectionDates;
+    protected boolean mandatory;
+    protected AmountPolicy amountPolicy;
+    protected Creditor creditor;
+    protected Payer payer;
+    protected Debtor debtor;
+    protected ContractReference contractReference;
+    protected MunicipalityCode payerMunicipalityCode;
+    protected RejectionReason rejectionReason;
+    protected CancellationReason cancellationReason;
+    protected Document cancelerDocument;
+    protected Instant recurrenceCreatedAt;
+    protected Instant requestCreatedAt;
+    protected Instant requestExpiresAt;
+    protected Instant updatedAt;
+    protected Instant authorizedAt;
+    protected Instant canceledAt;
+    protected Long version;
 
-    @Builder(builderClassName = "ExistingAuthorizationBuilder", builderMethodName = "existing")
-    private Authorization(
+    protected Authorization(
+            ProductType productType,
             RecurrenceId id,
             RequestId requestId,
+            StatusInformationId statusInformationId,
+            StatusInformationId confirmationStatusInformationId,
             JourneyType journey,
             AuthorizationStatus status,
             RecurrenceType recurrenceType,
@@ -86,15 +96,17 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
             Instant canceledAt,
             Long version
     ) {
+        setProductType(productType);
         setId(id);
-        setRequestId(requestId);
+        setSortKeyIdentifiers(requestId, statusInformationId);
+        this.confirmationStatusInformationId = confirmationStatusInformationId;
         setJourney(journey);
         setStatus(status);
         setRecurrenceType(recurrenceType == null ? RecurrenceType.RCUR : recurrenceType);
         setFrequency(frequency);
         setCollectionDates(collectionDates);
         setMandatory(mandatory);
-        setAmountPolicy(amountPolicy == null ? new AmountPolicy(null, null) : amountPolicy);
+        setAmountPolicy(amountPolicy);
         setCreditor(creditor);
         setPayer(payer);
         setDebtor(debtor);
@@ -112,6 +124,67 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
         this.version = version;
     }
 
+    @Builder(builderClassName = "ExistingAuthorizationBuilder", builderMethodName = "existing")
+    private static Authorization reconstitute(
+            ProductType productType,
+            RecurrenceId id,
+            RequestId requestId,
+            StatusInformationId statusInformationId,
+            StatusInformationId confirmationStatusInformationId,
+            JourneyType journey,
+            AuthorizationStatus status,
+            RecurrenceType recurrenceType,
+            Frequency frequency,
+            CollectionDates collectionDates,
+            boolean mandatory,
+            AmountPolicy amountPolicy,
+            Creditor creditor,
+            Payer payer,
+            Debtor debtor,
+            ContractReference contractReference,
+            MunicipalityCode payerMunicipalityCode,
+            RejectionReason rejectionReason,
+            CancellationReason cancellationReason,
+            Document cancelerDocument,
+            Instant recurrenceCreatedAt,
+            Instant requestCreatedAt,
+            Instant requestExpiresAt,
+            Instant updatedAt,
+            Instant authorizedAt,
+            Instant canceledAt,
+            Long version
+    ) {
+        return AuthorizationFactory.reconstitute(
+                productType,
+                id,
+                requestId,
+                statusInformationId,
+                confirmationStatusInformationId,
+                journey,
+                status,
+                recurrenceType,
+                frequency,
+                collectionDates,
+                mandatory,
+                amountPolicy,
+                creditor,
+                payer,
+                debtor,
+                contractReference,
+                payerMunicipalityCode,
+                rejectionReason,
+                cancellationReason,
+                cancelerDocument,
+                recurrenceCreatedAt,
+                requestCreatedAt,
+                requestExpiresAt,
+                updatedAt,
+                authorizedAt,
+                canceledAt,
+                version
+        );
+    }
+
     public static Authorization receiveRequest(
             RecurrenceId recurrenceId,
             RequestId requestId,
@@ -127,16 +200,9 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
             Instant requestCreatedAt,
             Instant requestExpiresAt
     ) {
-        FieldValidations.requireNonNull(requestId, "requestId", RejectionReason.CH16);
-        FieldValidations.requireNonNull(requestCreatedAt, "requestCreatedAt", RejectionReason.AP08);
-        FieldValidations.requireNonNull(requestExpiresAt, "requestExpiresAt", RejectionReason.AP08);
-        validateExpirationWindow(requestCreatedAt, requestExpiresAt);
-        return new Authorization(
+        return PixAutomaticoAuthorization.receiveRequest(
                 recurrenceId,
                 requestId,
-                JourneyType.JOURNEY_1,
-                AuthorizationStatus.PENDING,
-                RecurrenceType.RCUR,
                 frequency,
                 collectionDates,
                 mandatory,
@@ -145,17 +211,9 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
                 payer,
                 debtor,
                 contractReference,
-                null,
-                null,
-                null,
-                null,
                 recurrenceCreatedAt,
                 requestCreatedAt,
-                requestExpiresAt,
-                requestCreatedAt,
-                null,
-                null,
-                null
+                requestExpiresAt
         );
     }
 
@@ -172,33 +230,18 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
             Instant recurrenceCreatedAt,
             Instant scannedAt
     ) {
-        validateQrCodeJourney(journey);
-        FieldValidations.requireNonNull(scannedAt, "scannedAt");
-        return new Authorization(
+        return PixAutomaticoAuthorization.scanQrCode(
                 recurrenceId,
-                null,
                 journey,
-                AuthorizationStatus.PENDING,
-                RecurrenceType.RCUR,
                 frequency,
                 collectionDates,
-                false,
                 amountPolicy,
                 creditor,
                 payer,
                 debtor,
                 contractReference,
-                null,
-                null,
-                null,
-                null,
                 recurrenceCreatedAt,
-                scannedAt,
-                null,
-                scannedAt,
-                null,
-                null,
-                null
+                scannedAt
         );
     }
 
@@ -213,82 +256,37 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
             ContractReference contractReference,
             Instant scannedAt
     ) {
-        validateQrCodeJourney(journey);
-        FieldValidations.requireNonNull(scannedAt, "scannedAt");
-        if (this.status != AuthorizationStatus.PENDING) {
-            throw new AuthorizationConflictException(
-                    "Cannot refresh QR Code for authorization in status " + this.status
-            );
-        }
-        setJourney(journey);
-        setFrequency(frequency);
-        setCollectionDates(collectionDates);
-        setAmountPolicy(amountPolicy == null ? new AmountPolicy(null, null) : amountPolicy);
-        setCreditor(creditor);
-        setPayer(payer);
-        setDebtor(debtor);
-        setContractReference(contractReference);
-        setUpdatedAt(scannedAt);
+        throw new AuthorizationConflictException(
+                "QR Code refresh is not supported for product " + this.productType
+        );
     }
 
-    public void requestConfirmation(MunicipalityCode municipalityCode, JourneyType confirmationJourney, Instant requestedAt) {
-        FieldValidations.requireNonNull(confirmationJourney, "journey");
-        FieldValidations.requireNonNull(requestedAt, "requestedAt");
-        verifyPendingAndNotExpired(requestedAt);
-        if (confirmationJourney != this.journey) {
-            throw new DomainValidationException(
-                    "Journey mismatch: expected " + this.journey + " but received " + confirmationJourney
-            );
-        }
-        this.payerMunicipalityCode = municipalityCode == null ? MunicipalityCode.UNKNOWN : municipalityCode;
-        this.updatedAt = requestedAt;
+    public void requestConfirmation(
+            MunicipalityCode municipalityCode,
+            JourneyType confirmationJourney,
+            Instant requestedAt
+    ) {
+        throw new AuthorizationConflictException(
+                "Manual confirmation is not required for product " + this.productType
+        );
     }
 
     public void confirmByReceiver(Instant confirmedAt) {
-        FieldValidations.requireNonNull(confirmedAt, "confirmedAt");
-        if (this.status != AuthorizationStatus.PENDING) {
-            throw new AuthorizationConflictException(
-                    "Cannot confirm authorization by receiver in status " + this.status
-            );
-        }
-        this.status = AuthorizationStatus.CONFIRMED;
-        this.authorizedAt = confirmedAt;
-        this.updatedAt = confirmedAt;
+        throw new AuthorizationConflictException(
+                "Receiver confirmation is not supported for product " + this.productType
+        );
     }
 
     public void rejectByReceiver(RejectionReason reason, Instant rejectedAt) {
-        FieldValidations.requireNonNull(reason, "rejectionReason");
-        FieldValidations.requireNonNull(rejectedAt, "rejectedAt");
-        if (this.status != AuthorizationStatus.PENDING) {
-            throw new AuthorizationConflictException(
-                    "Cannot reject authorization by receiver in status " + this.status
-            );
-        }
-        this.status = AuthorizationStatus.REJECTED;
-        this.rejectionReason = reason;
-        this.updatedAt = rejectedAt;
+        throw new AuthorizationConflictException(
+                "Receiver rejection is not supported for product " + this.productType
+        );
     }
 
     public void reject(RejectionReason reason, JourneyType rejectionJourney, Instant rejectedAt) {
-        FieldValidations.requireNonNull(reason, "rejectionReason");
-        FieldValidations.requireNonNull(rejectionJourney, "journey");
-        FieldValidations.requireNonNull(rejectedAt, "rejectedAt");
-        if (rejectionJourney != JourneyType.JOURNEY_1) {
-            throw new DomainValidationException("User rejection is only allowed for Journey 1");
-        }
-        if (rejectionJourney != this.journey) {
-            throw new DomainValidationException(
-                    "Journey mismatch: expected " + this.journey + " but received " + rejectionJourney
-            );
-        }
-        if (!reason.isAllowedForUserRejection()) {
-            throw new DomainValidationException("User rejection requires AP13 or AP14");
-        }
-        verifyPendingAndNotExpired(rejectedAt);
-        this.status = AuthorizationStatus.REJECTED;
-        this.rejectionReason = reason;
-        this.payerMunicipalityCode = null;
-        this.updatedAt = rejectedAt;
+        throw new AuthorizationConflictException(
+                "User rejection is not supported for product " + this.productType
+        );
     }
 
     public void cancelByPayer(CancellationReason reason, Document cancelerDoc, Instant canceledAt) {
@@ -298,7 +296,7 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
         if (!reason.isAllowedForPayer()) {
             throw new DomainValidationException("Cancellation reason " + reason + " is not allowed for payer");
         }
-        verifyCanBeCanceled();
+        this.state = this.state.cancel();
         applyCancellation(reason, cancelerDoc, canceledAt);
     }
 
@@ -306,116 +304,95 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
         FieldValidations.requireNonNull(reason, "cancellationReason", RejectionReason.AP10);
         FieldValidations.requireNonNull(cancelerDoc, "cancelerDocument", RejectionReason.AP10);
         FieldValidations.requireNonNull(canceledAt, "canceledAt", RejectionReason.AP10);
-        verifyCanBeCanceled();
+        this.state = this.state.cancel();
         applyCancellation(reason, cancelerDoc, canceledAt);
     }
 
     public void expire(Instant currentTime) {
         FieldValidations.requireNonNull(currentTime, "currentTime");
-        if (this.status != AuthorizationStatus.PENDING) {
-            throw new AuthorizationConflictException("Only PENDING authorizations can expire");
-        }
-        if (this.requestExpiresAt != null && currentTime.isBefore(this.requestExpiresAt)) {
-            throw new DomainValidationException("Authorization has not reached requestExpiresAt yet");
-        }
-        this.status = AuthorizationStatus.EXPIRED;
+        this.state = this.state.expire(currentTime, this.requestExpiresAt);
         this.updatedAt = currentTime;
     }
 
-    private void applyCancellation(CancellationReason reason, Document cancelerDoc, Instant timestamp) {
-        this.status = AuthorizationStatus.CANCELED;
+    protected void applyCancellation(CancellationReason reason, Document cancelerDoc, Instant timestamp) {
         this.cancellationReason = reason;
         this.cancelerDocument = cancelerDoc;
         this.canceledAt = timestamp;
         this.updatedAt = timestamp;
     }
 
-    private void verifyPendingAndNotExpired(Instant currentTime) {
-        if (this.status == AuthorizationStatus.PENDING
-                && this.requestExpiresAt != null
-                && !currentTime.isBefore(this.requestExpiresAt)) {
-            this.status = AuthorizationStatus.EXPIRED;
-            this.updatedAt = currentTime;
-            throw new AuthorizationConflictException("Authorization request has expired", RejectionReason.AP08);
-        }
-        if (this.status != AuthorizationStatus.PENDING) {
-            throw new AuthorizationConflictException("Authorization is not PENDING (current: " + this.status + ")");
-        }
-    }
-
-    private void verifyCanBeCanceled() {
-        if (!this.status.canCancel()) {
-            throw new AuthorizationConflictException(
-                    "Authorization cannot be canceled from status " + this.status,
-                    RejectionReason.AP02
-            );
+    protected AuthorizationState applyTransitionHandlingExpiration(
+            Supplier<AuthorizationState> transition,
+            Instant currentTime
+    ) {
+        try {
+            return transition.get();
+        } catch (AuthorizationConflictException ex) {
+            if (ex.rejectionReason() == RejectionReason.AP08) {
+                this.state = ExpiredState.INSTANCE;
+                this.updatedAt = currentTime;
+            }
+            throw ex;
         }
     }
 
-    private static void validateExpirationWindow(Instant requestCreatedAt, Instant requestExpiresAt) {
-        if (!requestExpiresAt.isAfter(requestCreatedAt)) {
-            throw new DomainValidationException("requestExpiresAt must be after requestCreatedAt", RejectionReason.AP08);
-        }
-        if (Duration.between(requestCreatedAt, requestExpiresAt).compareTo(MAX_REQUEST_EXPIRATION_WINDOW) > 0) {
-            throw new DomainValidationException("requestExpiresAt cannot exceed 30 days", RejectionReason.AP08);
-        }
+    protected static StatusInformationId generateInternalStatusId(Payer payer, Instant timestamp) {
+        Ispb sender = (payer != null && payer.ispb() != null) ? payer.ispb() : DEFAULT_INTERNAL_ISPB;
+        return StatusInformationId.generate(sender, timestamp);
     }
 
-    private static void validateQrCodeJourney(JourneyType journey) {
-        FieldValidations.requireNonNull(journey, "journey");
-        if (!journey.isQrCodeJourney()) {
-            throw new DomainValidationException("QR Code flow requires journey 2, 3, or 4");
-        }
+    protected void setProductType(ProductType productType) {
+        this.productType = productType == null ? ProductType.PIX_AUTOMATICO : productType;
     }
 
-    private void setId(RecurrenceId id) {
+    protected void setId(RecurrenceId id) {
         this.id = FieldValidations.requireNonNull(id, "recurrenceId");
     }
 
-    private void setRequestId(RequestId requestId) {
+    protected void setSortKeyIdentifiers(RequestId requestId, StatusInformationId statusInformationId) {
+        if (requestId == null && statusInformationId == null) {
+            throw new DomainValidationException(
+                    "Either requestId (SC...) or statusInformationId (IS...) must be present",
+                    RejectionReason.CH16
+            );
+        }
+        if (requestId != null && statusInformationId != null) {
+            throw new DomainValidationException(
+                    "requestId and statusInformationId are mutually exclusive",
+                    RejectionReason.CH16
+            );
+        }
         this.requestId = requestId;
+        this.statusInformationId = statusInformationId;
     }
 
-    private void setJourney(JourneyType journey) {
-        this.journey = FieldValidations.requireNonNull(journey, "journey");
+    protected abstract void setJourney(JourneyType journey);
+
+    protected void setStatus(AuthorizationStatus status) {
+        this.state = AuthorizationState.of(status, this.confirmationStatusInformationId);
     }
 
-    private void setStatus(AuthorizationStatus status) {
-        this.status = FieldValidations.requireNonNull(status, "status");
-    }
-
-    private void setRecurrenceType(RecurrenceType recurrenceType) {
+    protected void setRecurrenceType(RecurrenceType recurrenceType) {
         this.recurrenceType = FieldValidations.requireNonNull(recurrenceType, "recurrenceType");
     }
 
-    private void setFrequency(Frequency frequency) {
+    protected void setFrequency(Frequency frequency) {
         this.frequency = FieldValidations.requireNonNull(frequency, "frequency");
     }
 
-    private void setCollectionDates(CollectionDates collectionDates) {
-        this.collectionDates = FieldValidations.requireNonNull(collectionDates, "collectionDates", RejectionReason.AP08);
-    }
+    protected abstract void setCollectionDates(CollectionDates collectionDates);
 
-    private void setMandatory(boolean mandatory) {
-        if (mandatory) {
-            throw new DomainValidationException("mandatory indicator must always be false", RejectionReason.CH16);
-        }
-        this.mandatory = false;
-    }
+    protected abstract void setMandatory(boolean mandatory);
 
-    private void setAmountPolicy(AmountPolicy amountPolicy) {
-        this.amountPolicy = FieldValidations.requireNonNull(amountPolicy, "amountPolicy");
-    }
+    protected abstract void setAmountPolicy(AmountPolicy amountPolicy);
 
-    private void setCreditor(Creditor creditor) {
-        this.creditor = FieldValidations.requireNonNull(creditor, "creditor", RejectionReason.AP03);
-    }
+    protected abstract void setCreditor(Creditor creditor);
 
-    private void setPayer(Payer payer) {
+    protected void setPayer(Payer payer) {
         this.payer = FieldValidations.requireNonNull(payer, "payer", RejectionReason.AP01);
     }
 
-    private void setDebtor(Debtor debtor) {
+    protected void setDebtor(Debtor debtor) {
         if (debtor != null && debtor.document().equals(this.payer.document())) {
             throw new DomainValidationException(
                     "debtor document must differ from payer document when informed",
@@ -425,16 +402,22 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
         this.debtor = debtor;
     }
 
-    private void setContractReference(ContractReference contractReference) {
-        this.contractReference = FieldValidations.requireNonNull(contractReference, "contractReference");
+    protected abstract void setContractReference(ContractReference contractReference);
+
+    protected void setRecurrenceCreatedAt(Instant recurrenceCreatedAt) {
+        this.recurrenceCreatedAt = FieldValidations.requireNonNull(
+                recurrenceCreatedAt,
+                "recurrenceCreatedAt",
+                RejectionReason.AP08
+        );
     }
 
-    private void setRecurrenceCreatedAt(Instant recurrenceCreatedAt) {
-        this.recurrenceCreatedAt = FieldValidations.requireNonNull(recurrenceCreatedAt, "recurrenceCreatedAt", RejectionReason.AP08);
-    }
-
-    private void setUpdatedAt(Instant updatedAt) {
+    protected void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = FieldValidations.requireNonNull(updatedAt, "updatedAt");
+    }
+
+    public ProductType productType() {
+        return productType;
     }
 
     @Override
@@ -454,28 +437,71 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
         return requestId;
     }
 
-    public String requestIdValue() {
+    public StatusInformationId statusInformationId() {
+        return statusInformationId;
+    }
+
+    public StatusInformationId confirmationStatusInformationId() {
+        return confirmationStatusInformationId;
+    }
+
+    public String confirmationStatusInformationIdValue() {
+        return Optional.ofNullable(confirmationStatusInformationId).map(StatusInformationId::value).orElse(null);
+    }
+
+    public boolean isConfirmationDispatched() {
+        return state.isConfirmationDispatched();
+    }
+
+    public String solicitationRequestIdValue() {
         return Optional.ofNullable(requestId).map(RequestId::value).orElse(null);
+    }
+
+    public String sortKeyValue() {
+        if (requestId != null) {
+            return requestId.value();
+        }
+        return statusInformationId.value();
+    }
+
+    public String requestIdValue() {
+        return sortKeyValue();
+    }
+
+    public String replacedSortKeyValue() {
+        return replacedSortKeyValue;
     }
 
     public JourneyType journey() {
         return journey;
     }
 
+    public boolean isJourney1() {
+        return journey == JourneyType.JOURNEY_1;
+    }
+
+    public boolean isQrCodeJourney() {
+        return journey != null && journey.isQrCodeJourney();
+    }
+
     public AuthorizationStatus status() {
-        return status;
+        return state.status();
     }
 
     public boolean isPending() {
-        return status == AuthorizationStatus.PENDING;
+        return state.isPending();
+    }
+
+    public boolean isConfirmed() {
+        return state.isConfirmed();
     }
 
     public boolean isActive() {
-        return status.isActive();
+        return state.isActive();
     }
 
     public boolean isCanceled() {
-        return status == AuthorizationStatus.CANCELED;
+        return state.isCanceled();
     }
 
     public RecurrenceType recurrenceType() {
@@ -567,11 +593,11 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
     }
 
     public String contractNumber() {
-        return contractReference.contractNumber();
+        return Optional.ofNullable(contractReference).map(ContractReference::contractNumber).orElse(null);
     }
 
     public String description() {
-        return contractReference.description();
+        return Optional.ofNullable(contractReference).map(ContractReference::description).orElse(null);
     }
 
     public MunicipalityCode payerMunicipalityCode() {
@@ -634,11 +660,12 @@ public class Authorization implements AggregateRoot<RecurrenceId> {
         if (!(other instanceof Authorization that)) {
             return false;
         }
-        return Objects.equals(this.id, that.id);
+        return Objects.equals(this.id, that.id)
+                && Objects.equals(this.sortKeyValue(), that.sortKeyValue());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(this.id);
+        return Objects.hash(this.id, this.sortKeyValue());
     }
 }

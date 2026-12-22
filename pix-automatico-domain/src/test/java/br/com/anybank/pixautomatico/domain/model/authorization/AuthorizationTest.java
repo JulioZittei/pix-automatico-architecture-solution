@@ -177,9 +177,14 @@ class AuthorizationTest {
         );
 
         assertThat(qrAuth.requestId()).isNull();
+        assertThat(qrAuth.statusInformationId()).isNotNull();
+        assertThat(qrAuth.requestIdValue()).startsWith("IS1111111120261031");
+        assertThat(qrAuth.sortKeyValue()).isEqualTo(qrAuth.requestIdValue());
+        assertThat(qrAuth.replacedSortKeyValue()).isNull();
         assertThat(qrAuth.status()).isEqualTo(AuthorizationStatus.PENDING);
         assertThat(qrAuth.journey()).isEqualTo(JourneyType.JOURNEY_2);
 
+        String initialQrSortKey = qrAuth.sortKeyValue();
         Instant refreshedAt = REQUEST_CREATED_AT.plusSeconds(120);
         qrAuth.refreshFromQrCode(
                 JourneyType.JOURNEY_3,
@@ -196,6 +201,8 @@ class AuthorizationTest {
         assertThat(qrAuth.journey()).isEqualTo(JourneyType.JOURNEY_3);
         assertThat(qrAuth.frequency()).isEqualTo(Frequency.YEAR);
         assertThat(qrAuth.contractNumber()).isEqualTo("MATR-77-ANUAL");
+        assertThat(qrAuth.sortKeyValue()).startsWith("IS1111111120261031").isNotEqualTo(initialQrSortKey);
+        assertThat(qrAuth.replacedSortKeyValue()).isEqualTo(initialQrSortKey);
 
         assertThatExceptionOfType(DomainValidationException.class)
                 .isThrownBy(() -> qrAuth.reject(RejectionReason.AP13, JourneyType.JOURNEY_1, refreshedAt));
@@ -246,13 +253,30 @@ class AuthorizationTest {
     }
 
     @Test
-    void should_EvaluateIdentityEqualitySolelyByRecurrenceId() {
+    void should_EvaluateIdentityEqualityByRecurrenceIdAndSortKey() {
         Authorization first = createPendingJourney1();
-        Authorization second = createPendingJourney1();
-        second.reject(RejectionReason.AP14, JourneyType.JOURNEY_1, Instant.parse("2026-10-31T11:00:00Z"));
+        Authorization sameKey = createPendingJourney1();
+        sameKey.reject(RejectionReason.AP14, JourneyType.JOURNEY_1, Instant.parse("2026-10-31T11:00:00Z"));
 
-        assertThat(first).isEqualTo(second);
-        assertThat(first.hashCode()).isEqualTo(second.hashCode());
+        Authorization differentRequestKey = Authorization.receiveRequest(
+                new RecurrenceId("RR2222222220261030njua7shf40k"),
+                new RequestId("SC2222222220261031np8c7shf99z"),
+                Frequency.MNTH,
+                new CollectionDates(LocalDate.of(2026, 11, 15), LocalDate.of(2027, 11, 15)),
+                false,
+                new AmountPolicy(new Money(new BigDecimal("99.90")), null),
+                new Creditor("Streaming S.A.", new Document("11222333000181"), new Ispb("22222222")),
+                new Payer(new Document("52998224725"), new PayerAccount("0001", "1111108"), new Ispb("11111111")),
+                null,
+                new ContractReference("CONTR-001", "Plano Familia"),
+                CREATED_AT,
+                REQUEST_CREATED_AT,
+                REQUEST_EXPIRES_AT
+        );
+
+        assertThat(first).isEqualTo(sameKey);
+        assertThat(first.hashCode()).isEqualTo(sameKey.hashCode());
+        assertThat(first).isNotEqualTo(differentRequestKey);
     }
 }
 

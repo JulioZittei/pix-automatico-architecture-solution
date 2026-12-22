@@ -8,7 +8,6 @@ import br.com.anybank.pixautomatico.command.application.dto.CommandExecutionResu
 import br.com.anybank.pixautomatico.command.application.dto.ConfirmAuthorizationInput;
 import br.com.anybank.pixautomatico.command.application.dto.CreditorData;
 import br.com.anybank.pixautomatico.command.application.dto.DebtorData;
-import br.com.anybank.pixautomatico.command.application.dto.ExpireAuthorizationInput;
 import br.com.anybank.pixautomatico.command.application.dto.PayerData;
 import br.com.anybank.pixautomatico.command.application.dto.ReceiveAuthorizationRequestInput;
 import br.com.anybank.pixautomatico.command.application.dto.RejectAuthorizationInput;
@@ -40,6 +39,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -47,6 +47,7 @@ import java.util.function.Supplier;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
@@ -96,11 +97,15 @@ class CommandServicesTest {
     }
 
     private ReceiveAuthorizationRequestInput validReceiveInput() {
+        return validReceiveInputWithRequestId("SC2222222220261031np8c7shf40k");
+    }
+
+    private ReceiveAuthorizationRequestInput validReceiveInputWithRequestId(String requestId) {
         return ReceiveAuthorizationRequestInput.builder()
                 .messageId("M0003816612345678901234567890123")
                 .senderIspb("22222222")
                 .recurrenceId("RR2222222220261030njua7shf40k")
-                .requestId("SC2222222220261031np8c7shf40k")
+                .requestId(requestId)
                 .recurrenceType("RCUR")
                 .frequency("MNTH")
                 .firstCollectionDate(LocalDate.of(2026, 11, 15))
@@ -120,12 +125,13 @@ class CommandServicesTest {
 
     @Test
     void should_AcceptValidJourney1RequestAndProducePendingResponseEvent() {
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.empty());
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
 
         CommandExecutionResult<AuthorizationCommandOutput> result = receiveService.execute(validReceiveInput());
 
         assertThat(result.output().accepted()).isTrue();
         assertThat(result.output().status()).isEqualTo("PENDING");
+        assertThat(result.output().requestId()).isEqualTo("SC2222222220261031np8c7shf40k");
         assertThat(result.output().mandateStatus()).isEqualTo("PDNG");
         assertThat(lastOutcome.authorization()).isNotNull();
         assertThat(lastOutcome.outboundDestination()).isEqualTo(OutboundDestination.AUTHORIZATION_RESPONSE_OUTBOUND);
@@ -133,36 +139,33 @@ class CommandServicesTest {
     }
 
     @Test
-    void should_RejectJourney1RequestWithAm05WithoutMutatingState_When_ActiveAuthorizationAlreadyExists() {
-        ReceiveAuthorizationRequestInput input = validReceiveInput();
-        receiveService.execute(input);
-        Authorization existingActive = lastOutcome.authorization();
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.of(existingActive));
+    void should_RejectSecondPendingJourney1WithAm05_And_AcceptAfterPreviousIsCanceled() {
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
+        receiveService.execute(validReceiveInputWithRequestId("SC2222222220261031firstreq001"));
+        Authorization firstPending = lastOutcome.authorization();
 
-        ReceiveAuthorizationRequestInput duplicateRecurrence = ReceiveAuthorizationRequestInput.builder()
-                .messageId("M0003816699999999999999999999999")
-                .senderIspb("22222222")
-                .recurrenceId(input.recurrenceId())
-                .requestId("SC2222222220261031secondreq01")
-                .recurrenceType("RCUR")
-                .frequency("MNTH")
-                .firstCollectionDate(LocalDate.of(2026, 11, 15))
-                .mandatory(false)
-                .amount(new BigDecimal("120.00"))
-                .creditor(input.creditor())
-                .payer(input.payer())
-                .contractNumber("CONTR-001")
-                .recurrenceCreatedAt(input.recurrenceCreatedAt())
-                .requestCreatedAt(input.requestCreatedAt())
-                .requestExpiresAt(input.requestExpiresAt())
-                .build();
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of(firstPending));
+        CommandExecutionResult<AuthorizationCommandOutput> rejectedDuplicatePending = receiveService.execute(
+                validReceiveInputWithRequestId("SC2222222220261031secondreq02")
+        );
 
-        CommandExecutionResult<AuthorizationCommandOutput> result = receiveService.execute(duplicateRecurrence);
-
-        assertThat(result.output().accepted()).isFalse();
-        assertThat(result.output().rejectionReason()).isEqualTo("AM05");
+        assertThat(rejectedDuplicatePending.output().accepted()).isFalse();
+        assertThat(rejectedDuplicatePending.output().rejectionReason()).isEqualTo("AM05");
         assertThat(lastOutcome.authorization()).isNull();
-        assertThat(lastOutcome.outboundPayload()).contains("\"accepted\":false").contains("\"rejectionReason\":\"AM05\"");
+
+        firstPending.cancelByReceiver(
+                br.com.anybank.pixautomatico.domain.model.commons.CancellationReason.SLCR,
+                new br.com.anybank.pixautomatico.domain.model.commons.Document("11222333000181"),
+                FIXED_NOW
+        );
+        CommandExecutionResult<AuthorizationCommandOutput> acceptedAfterCancel = receiveService.execute(
+                validReceiveInputWithRequestId("SC2222222220261031secondreq02")
+        );
+
+        assertThat(acceptedAfterCancel.output().accepted()).isTrue();
+        assertThat(acceptedAfterCancel.output().status()).isEqualTo("PENDING");
+        assertThat(acceptedAfterCancel.output().requestId()).isEqualTo("SC2222222220261031secondreq02");
+        assertThat(lastOutcome.unchangedSiblings()).containsExactly(firstPending);
     }
 
     @Test
@@ -185,7 +188,7 @@ class CommandServicesTest {
                 .requestExpiresAt(Instant.parse("2026-11-10T10:00:00Z"))
                 .build();
 
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.empty());
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
 
         CommandExecutionResult<AuthorizationCommandOutput> result = receiveService.execute(invalid);
 
@@ -195,7 +198,7 @@ class CommandServicesTest {
     }
 
     @Test
-    void should_CreateAndRefreshQrCodeAuthorizationForJourneys2To4_And_FailConflictWhenConfirmed() {
+    void should_CreateAndRefreshQrCodeAuthorizationRotatingStatusInformationId_And_FailConflictWhenConfirmed() {
         UpsertQrCodeAuthorizationInput createInput = UpsertQrCodeAuthorizationInput.builder()
                 .idempotencyKey("qr-idem-1")
                 .journey(2)
@@ -211,14 +214,16 @@ class CommandServicesTest {
                 .recurrenceCreatedAt(Instant.parse("2026-10-31T13:00:00Z"))
                 .build();
 
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.empty());
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
         CommandExecutionResult<AuthorizationCommandOutput> created = qrCodeService.execute(createInput);
         assertThat(created.output().status()).isEqualTo("PENDING");
         assertThat(created.output().journey()).isEqualTo(2);
+        assertThat(created.output().requestId()).startsWith("IS11111111");
         assertThat(lastOutcome.outboundDestination()).isEqualTo(OutboundDestination.NONE);
 
+        String firstIs = created.output().requestId();
         Authorization pendingAuth = lastOutcome.authorization();
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.of(pendingAuth));
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of(pendingAuth));
 
         UpsertQrCodeAuthorizationInput refreshInput = UpsertQrCodeAuthorizationInput.builder()
                 .idempotencyKey("qr-idem-2")
@@ -236,6 +241,8 @@ class CommandServicesTest {
 
         CommandExecutionResult<AuthorizationCommandOutput> refreshed = qrCodeService.execute(refreshInput);
         assertThat(refreshed.output().journey()).isEqualTo(3);
+        assertThat(refreshed.output().requestId()).startsWith("IS11111111").isNotEqualTo(firstIs);
+        assertThat(pendingAuth.replacedSortKeyValue()).isEqualTo(firstIs);
 
         pendingAuth.requestConfirmation(MunicipalityCode.UNKNOWN, JourneyType.JOURNEY_3, FIXED_NOW);
         pendingAuth.confirmByReceiver(FIXED_NOW);
@@ -244,19 +251,25 @@ class CommandServicesTest {
     }
 
     @Test
-    void should_ConfirmRejectCancelAcknowledgeAndExpireAuthorizations() {
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.empty());
+    void should_ConfirmRejectCancelAcknowledgeAndExpireAuthorizationsWithMandatoryRequestId() {
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
         receiveService.execute(validReceiveInput());
         Authorization pending = lastOutcome.authorization();
+        String reqId = pending.sortKeyValue();
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of(pending));
         when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.of(pending));
 
         assertThatExceptionOfType(DomainValidationException.class)
                 .isThrownBy(() -> confirmService.execute(
-                        new ConfirmAuthorizationInput("idem-conf-null", pending.id().value(), null, null)
+                        new ConfirmAuthorizationInput("idem-conf-null-j", pending.id().value(), reqId, null, null)
+                ));
+        assertThatExceptionOfType(DomainValidationException.class)
+                .isThrownBy(() -> confirmService.execute(
+                        new ConfirmAuthorizationInput("idem-conf-null-req", pending.id().value(), null, 1, null)
                 ));
 
         CommandExecutionResult<AuthorizationCommandOutput> confirmed = confirmService.execute(
-                new ConfirmAuthorizationInput("idem-conf-1", pending.id().value(), 1, null)
+                new ConfirmAuthorizationInput("idem-conf-1", pending.id().value(), reqId, 1, null)
         );
         assertThat(confirmed.output().status()).isEqualTo("PENDING");
         assertThat(confirmed.output().mandateStatus()).isEqualTo("CFDB");
@@ -264,12 +277,13 @@ class CommandServicesTest {
         assertThat(lastOutcome.stateSnapshot().status()).isEqualTo("PENDING");
         assertThat(lastOutcome.outboundPayload()).contains("\"payerMunicipalityCode\":\"0000000\"");
 
+        String confirmationStatusId = pending.confirmationStatusInformationIdValue();
         CommandExecutionResult<AuthorizationCommandOutput> acked = ackService.execute(
                 new AcknowledgeAuthorizationInput(
                         "M2222222212345678901234567890123",
                         "22222222",
                         "IS2222222220261031ptlo9svr65k",
-                        "IS1111111120261031quaj8slg30i",
+                        confirmationStatusId,
                         pending.id().value(),
                         true,
                         null
@@ -302,17 +316,24 @@ class CommandServicesTest {
                         new CancelAuthorizationByPayerInput("idem-canc-404", pending.id().value(), "SLDB", "52998224725")
                 ));
 
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
         receiveService.execute(validReceiveInput());
         Authorization pendingToReject = lastOutcome.authorization();
+        when(authorizations.ofRecurrenceAndRequestId(eq(pendingToReject.id()), eq(pendingToReject.sortKeyValue())))
+                .thenReturn(Optional.of(pendingToReject));
         when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.of(pendingToReject));
 
         assertThatExceptionOfType(DomainValidationException.class)
                 .isThrownBy(() -> rejectService.execute(
-                        new RejectAuthorizationInput("idem-rej-null", pendingToReject.id().value(), null, "AP13")
+                        new RejectAuthorizationInput("idem-rej-null", pendingToReject.id().value(), pendingToReject.sortKeyValue(), null, "AP13")
+                ));
+        assertThatExceptionOfType(DomainValidationException.class)
+                .isThrownBy(() -> rejectService.execute(
+                        new RejectAuthorizationInput("idem-rej-null-req", pendingToReject.id().value(), null, 1, "AP13")
                 ));
 
         CommandExecutionResult<AuthorizationCommandOutput> rejected = rejectService.execute(
-                new RejectAuthorizationInput("idem-rej-1", pendingToReject.id().value(), 1, "AP13")
+                new RejectAuthorizationInput("idem-rej-1", pendingToReject.id().value(), pendingToReject.sortKeyValue(), 1, "AP13")
         );
         assertThat(rejected.output().status()).isEqualTo("REJECTED");
         assertThat(rejected.output().accepted()).isFalse();
@@ -323,10 +344,11 @@ class CommandServicesTest {
                         new CancelAuthorizationByPayerInput("idem-canc-409", pendingToReject.id().value(), "SLDB", "52998224725")
                 ));
 
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.empty());
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
         receiveService.execute(validReceiveInput());
         Authorization pendingToExpire = lastOutcome.authorization();
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.of(pendingToExpire));
+        when(authorizations.ofRecurrenceAndRequestId(eq(pendingToExpire.id()), eq(pendingToExpire.sortKeyValue())))
+                .thenReturn(Optional.of(pendingToExpire));
 
         ExpireAuthorizationCommandService futureExpireService = new ExpireAuthorizationCommandService(
                 authorizations,
@@ -334,7 +356,7 @@ class CommandServicesTest {
                 Clock.fixed(Instant.parse("2026-11-20T00:00:00Z"), ZoneOffset.UTC)
         );
         when(authorizations.expiredPendingBefore(any(Instant.class), any(Integer.class)))
-                .thenReturn(java.util.List.of(pendingToExpire));
+                .thenReturn(List.of(pendingToExpire));
 
         int expiredCount = futureExpireService.expireOverduePending(50);
         assertThat(expiredCount).isEqualTo(1);
@@ -342,6 +364,71 @@ class CommandServicesTest {
 
         int concurrentSkipCount = futureExpireService.expireOverduePending(50);
         assertThat(concurrentSkipCount).isZero();
+    }
+
+    @Test
+    void should_CancelSpecificPendingJourney1ByReceiverWhenJourney2IsConfirmed_And_BlockSecondConfirmation() {
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
+        receiveService.execute(validReceiveInputWithRequestId("SC2222222220261031pendingj101"));
+        Authorization pendingJ1 = lastOutcome.authorization();
+
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of(pendingJ1));
+        qrCodeService.execute(UpsertQrCodeAuthorizationInput.builder()
+                .idempotencyKey("qr-j2-coexist")
+                .journey(2)
+                .recurrenceId(pendingJ1.id().value())
+                .recurrenceType("RCUR")
+                .frequency("MNTH")
+                .firstCollectionDate(LocalDate.of(2026, 11, 20))
+                .amount(new BigDecimal("120.00"))
+                .creditor(new CreditorData("Streaming S.A.", "11222333000181", "22222222"))
+                .payer(new PayerData("52998224725", "0001", "1111108", "11111111"))
+                .contractNumber("CONTR-001")
+                .build());
+        Authorization pendingJ2 = lastOutcome.authorization();
+
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of(pendingJ1, pendingJ2));
+
+        confirmService.execute(new ConfirmAuthorizationInput(
+                "idem-conf-j2", pendingJ2.id().value(), pendingJ2.sortKeyValue(), 2, "3550308"
+        ));
+
+        // Attempting to confirm J1 while J2 confirmation is already dispatched must fail with 409 Conflict
+        assertThatExceptionOfType(AuthorizationConflictException.class)
+                .isThrownBy(() -> confirmService.execute(new ConfirmAuthorizationInput(
+                        "idem-conf-j1-blocked", pendingJ1.id().value(), pendingJ1.sortKeyValue(), 1, "3550308"
+                )));
+
+        // Receiver accepts J2 -> J2 becomes CONFIRMED
+        ackService.execute(new AcknowledgeAuthorizationInput(
+                "M2222222212345678901234567890123",
+                "22222222",
+                "IS2222222220261031ackj2000001",
+                pendingJ2.confirmationStatusInformationIdValue(),
+                pendingJ2.id().value(),
+                true,
+                null
+        ));
+        assertThat(pendingJ2.status()).isEqualTo(AuthorizationStatus.CONFIRMED);
+
+        // Receiver automatically cancels the pending J1 solicitation via requestId=SC...
+        when(authorizations.ofRecurrenceAndRequestId(pendingJ1.id(), pendingJ1.sortKeyValue()))
+                .thenReturn(Optional.of(pendingJ1));
+        CommandExecutionResult<AuthorizationCommandOutput> j1AutoCanceled = cancelService.cancelByReceiver(
+                new CancelAuthorizationByReceiverInput(
+                        "M2222222212345678901234567890555",
+                        "22222222",
+                        "IC2222222220261031autocancj11",
+                        pendingJ1.id().value(),
+                        pendingJ1.sortKeyValue(),
+                        "SLCR",
+                        "11222333000181",
+                        FIXED_NOW
+                )
+        );
+        assertThat(j1AutoCanceled.output().accepted()).isTrue();
+        assertThat(pendingJ1.status()).isEqualTo(AuthorizationStatus.CANCELED);
+        assertThat(pendingJ2.status()).isEqualTo(AuthorizationStatus.CONFIRMED);
     }
 
     @Test
@@ -353,6 +440,7 @@ class CommandServicesTest {
                 "22222222",
                 "IC22222222202610312njua7shf40",
                 "RR2222222220261030njua7shf40k",
+                null,
                 "SLCR",
                 "11222333000181",
                 FIXED_NOW
@@ -363,6 +451,7 @@ class CommandServicesTest {
         assertThat(missingResult.output().rejectionReason()).isEqualTo("MD01");
         assertThat(lastOutcome.authorization()).isNull();
 
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
         receiveService.execute(validReceiveInput());
         Authorization activeAuth = lastOutcome.authorization();
         when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.of(activeAuth));
@@ -378,6 +467,7 @@ class CommandServicesTest {
                         "22222222",
                         "IC22222222202610312njua7shf99",
                         "RR2222222220261030njua7shf40k",
+                        null,
                         "SLCR",
                         "11222333000181",
                         FIXED_NOW
@@ -389,11 +479,17 @@ class CommandServicesTest {
 
     @Test
     void should_ThrowNotFoundAndMaskSensitiveDataCorrectly() {
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.empty());
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
 
         assertThatExceptionOfType(AuthorizationNotFoundException.class)
                 .isThrownBy(() -> confirmService.execute(
-                        new ConfirmAuthorizationInput("idem-1", "RR2222222220261030njua7shf40k", 1, "3550308")
+                        new ConfirmAuthorizationInput(
+                                "idem-1",
+                                "RR2222222220261030njua7shf40k",
+                                "SC2222222220261031np8c7shf40k",
+                                1,
+                                "3550308"
+                        )
                 ));
 
         assertThat(LogMasker.maskDocument("52998224725")).isEqualTo("***982247**");
@@ -404,10 +500,10 @@ class CommandServicesTest {
 
     @Test
     void should_RejectPendingAuthorizationByReceiver_And_HandleCancellationAcknowledgements() {
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.empty());
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
         receiveService.execute(validReceiveInput());
         Authorization pending = lastOutcome.authorization();
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.of(pending));
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of(pending));
 
         ackService.execute(new AcknowledgeAuthorizationInput(
                 "M2222222212345678901234567890123", "22222222", "IS2222222220261031rej00000001",
@@ -420,10 +516,11 @@ class CommandServicesTest {
                         "M2222222212345678901234567890123", "22222222", "IS2222222220261031rej00000002",
                         "IS1111111120261031quaj8slg30i", pending.id().value(), true, null)));
 
-        when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.empty());
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of());
         receiveService.execute(validReceiveInput());
         Authorization toCancel = lastOutcome.authorization();
         when(authorizations.ofId(any(RecurrenceId.class))).thenReturn(Optional.of(toCancel));
+        when(authorizations.allOfRecurrenceId(any(RecurrenceId.class))).thenReturn(List.of(toCancel));
         cancelService.cancelByPayer(new CancelAuthorizationByPayerInput("idem-c-x", toCancel.id().value(), "SLDB", "52998224725"));
 
         ackService.execute(new AcknowledgeAuthorizationInput(

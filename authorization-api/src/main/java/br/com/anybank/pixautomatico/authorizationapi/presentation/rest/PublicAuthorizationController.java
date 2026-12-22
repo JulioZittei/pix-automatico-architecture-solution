@@ -3,13 +3,15 @@ package br.com.anybank.pixautomatico.authorizationapi.presentation.rest;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.CommandServiceClient;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.QueryServiceClient;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.AuthorizationDetailResponse;
+import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.AuthorizationRequest;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.AuthorizationSummaryResponse;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.CancelAuthorizationRequest;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.CommandResultResponse;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.ConfirmAuthorizationRequest;
-import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.QrCodeScanRequest;
 import br.com.anybank.pixautomatico.authorizationapi.infrastructure.client.dto.RejectAuthorizationRequest;
+import br.com.anybank.pixautomatico.authorizationapi.presentation.validation.ProductGroupSequenceSupport;
 import br.com.anybank.pixautomatico.domain.model.commons.IdempotencyKey;
+import br.com.anybank.pixautomatico.domain.model.commons.ProductType;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -38,54 +40,81 @@ public class PublicAuthorizationController {
 
     @GetMapping("/payers/{payerDocument}/authorizations")
     public List<AuthorizationSummaryResponse> listByPayer(
+            @RequestHeader(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER) String productType,
             @PathVariable String payerDocument,
             @RequestParam(required = false) String status
     ) {
-        return queryClient.listByPayer(payerDocument, status);
+        ProductType validatedProduct = ProductType.fromHeader(productType);
+        return queryClient.listByPayer(validatedProduct.name(), payerDocument, status);
     }
 
     @GetMapping("/authorizations/{recurrenceId}")
-    public AuthorizationDetailResponse getAuthorization(@PathVariable String recurrenceId) {
-        return queryClient.getAuthorization(recurrenceId);
+    public AuthorizationDetailResponse getAuthorization(
+            @RequestHeader(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER) String productType,
+            @PathVariable String recurrenceId,
+            @RequestParam(required = false) String requestId
+    ) {
+        ProductType validatedProduct = ProductType.fromHeader(productType);
+        return queryClient.getAuthorization(validatedProduct.name(), recurrenceId, requestId);
     }
 
     @PostMapping("/authorizations")
-    public ResponseEntity<CommandResultResponse> createOrUpdateQrCodeAuthorization(
+    public ResponseEntity<CommandResultResponse> createAuthorization(
+            @RequestHeader(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER) String productType,
             @RequestHeader(IDEMPOTENCY_HEADER) String idempotencyKey,
-            @Valid @RequestBody QrCodeScanRequest request
+            @Valid @RequestBody AuthorizationRequest request
     ) {
+        ProductType validatedProduct = ProductType.fromHeader(productType);
         IdempotencyKey validatedKey = new IdempotencyKey(idempotencyKey);
-        return forwardResponse(commandClient.upsertQrCode(validatedKey.value(), request), HttpStatus.CREATED);
+        return forwardResponse(
+                commandClient.upsertQrCode(validatedProduct.name(), validatedKey.value(), request),
+                HttpStatus.CREATED
+        );
     }
 
     @PostMapping("/authorizations/{recurrenceId}/confirm")
     public ResponseEntity<CommandResultResponse> confirmAuthorization(
+            @RequestHeader(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER) String productType,
             @PathVariable String recurrenceId,
             @RequestHeader(IDEMPOTENCY_HEADER) String idempotencyKey,
             @Valid @RequestBody ConfirmAuthorizationRequest request
     ) {
+        ProductType validatedProduct = ProductType.fromHeader(productType);
         IdempotencyKey validatedKey = new IdempotencyKey(idempotencyKey);
-        return forwardResponse(commandClient.confirmAuthorization(recurrenceId, validatedKey.value(), request), HttpStatus.OK);
+        return forwardResponse(
+                commandClient.confirmAuthorization(validatedProduct.name(), recurrenceId, validatedKey.value(), request),
+                HttpStatus.OK
+        );
     }
 
     @PostMapping("/authorizations/{recurrenceId}/reject")
     public ResponseEntity<CommandResultResponse> rejectAuthorization(
+            @RequestHeader(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER) String productType,
             @PathVariable String recurrenceId,
             @RequestHeader(IDEMPOTENCY_HEADER) String idempotencyKey,
             @Valid @RequestBody RejectAuthorizationRequest request
     ) {
+        ProductType validatedProduct = ProductType.fromHeader(productType);
         IdempotencyKey validatedKey = new IdempotencyKey(idempotencyKey);
-        return forwardResponse(commandClient.rejectAuthorization(recurrenceId, validatedKey.value(), request), HttpStatus.OK);
+        return forwardResponse(
+                commandClient.rejectAuthorization(validatedProduct.name(), recurrenceId, validatedKey.value(), request),
+                HttpStatus.OK
+        );
     }
 
     @PostMapping("/authorizations/{recurrenceId}/cancel")
     public ResponseEntity<CommandResultResponse> cancelAuthorization(
+            @RequestHeader(ProductGroupSequenceSupport.PRODUCT_TYPE_HEADER) String productType,
             @PathVariable String recurrenceId,
             @RequestHeader(IDEMPOTENCY_HEADER) String idempotencyKey,
             @Valid @RequestBody CancelAuthorizationRequest request
     ) {
+        ProductType validatedProduct = ProductType.fromHeader(productType);
         IdempotencyKey validatedKey = new IdempotencyKey(idempotencyKey);
-        return forwardResponse(commandClient.cancelByPayer(recurrenceId, validatedKey.value(), request), HttpStatus.OK);
+        return forwardResponse(
+                commandClient.cancelByPayer(validatedProduct.name(), recurrenceId, validatedKey.value(), request),
+                HttpStatus.OK
+        );
     }
 
     private static ResponseEntity<CommandResultResponse> forwardResponse(

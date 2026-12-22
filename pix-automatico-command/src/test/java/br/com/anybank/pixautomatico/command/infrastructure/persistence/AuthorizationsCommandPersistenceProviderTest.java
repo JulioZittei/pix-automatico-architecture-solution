@@ -86,28 +86,33 @@ class AuthorizationsCommandPersistenceProviderTest {
 
         when(dynamoDbClient.query(any(QueryRequest.class)))
                 .thenReturn(QueryResponse.builder().items(List.of(item)).build())
+                .thenReturn(QueryResponse.builder().items(List.of()).build())
                 .thenReturn(QueryResponse.builder().items(List.of(item)).build())
+                .thenReturn(QueryResponse.builder().items(List.of(item)).build())
+                .thenReturn(QueryResponse.builder().items(List.of(item)).build())
+                .thenReturn(QueryResponse.builder().items(List.of(item)).build())
+                .thenReturn(QueryResponse.builder().items(List.of()).build())
                 .thenReturn(QueryResponse.builder().items(List.of(item)).build());
-        when(dynamoDbClient.getItem(any(GetItemRequest.class)))
-                .thenReturn(GetItemResponse.builder().item(item).build())
-                .thenReturn(GetItemResponse.builder().build());
 
         assertThat(item).containsKey("requestExpiresAtEpochMillis");
-        assertThat(item).doesNotContainKey("receiverAckStatus");
+        assertThat(item).containsEntry("requestId", AttributeValue.fromS(auth.sortKeyValue()));
         assertThat(provider.exists(auth.id())).isTrue();
         assertThat(provider.ofId(auth.id())).isEmpty();
         assertThat(provider.byPayerDocumentAndStatus(new Document("52998224725"), AuthorizationStatus.PENDING)).hasSize(1);
         assertThat(provider.byPayerDocumentAndStatus(new Document("52998224725"), null)).hasSize(1);
         assertThat(provider.expiredPendingBefore(Instant.parse("2026-11-11T00:00:00Z"), 25)).hasSize(1);
 
-        when(dynamoDbClient.getItem(any(GetItemRequest.class)))
-                .thenReturn(GetItemResponse.builder().item(item).build())
-                .thenReturn(GetItemResponse.builder().build())
-                .thenReturn(GetItemResponse.builder().item(item).build());
-
         assertThat(provider.ofRecurrenceAndAccount(auth.id(), auth.payer().account())).isPresent();
         assertThat(provider.ofRecurrenceAndAccount(auth.id(), auth.payer().account())).isEmpty();
         assertThat(provider.ofRecurrenceAndAccount(auth.id(), new PayerAccount("9999", "1"))).isEmpty();
+
+        when(dynamoDbClient.getItem(any(GetItemRequest.class)))
+                .thenReturn(GetItemResponse.builder().item(item).build())
+                .thenReturn(GetItemResponse.builder().build());
+
+        assertThat(provider.ofRecurrenceAndRequestId(auth.id(), auth.sortKeyValue())).isPresent();
+        assertThat(provider.ofRecurrenceAndRequestId(auth.id(), "SC9999999920261031missing0001")).isEmpty();
+        assertThat(provider.ofRecurrenceAndRequestId(auth.id(), "  ")).isEmpty();
 
         when(dynamoDbClient.putItem(any(PutItemRequest.class))).thenReturn(PutItemResponse.builder().build());
         provider.add(auth);
@@ -118,4 +123,3 @@ class AuthorizationsCommandPersistenceProviderTest {
                 .isEqualTo(defaultHasher.hash(Map.of("a", 2, "b", 1)));
     }
 }
-

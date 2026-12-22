@@ -5,7 +5,6 @@ import br.com.anybank.pixautomatico.command.application.dto.CommandExecutionResu
 import br.com.anybank.pixautomatico.domain.model.AuthorizationConflictException;
 import br.com.anybank.pixautomatico.domain.model.IdempotencyConflictException;
 import br.com.anybank.pixautomatico.domain.model.authorization.Authorization;
-import br.com.anybank.pixautomatico.domain.model.authorization.AuthorizationEvent;
 import br.com.anybank.pixautomatico.domain.model.authorization.AuthorizationStatus;
 import br.com.anybank.pixautomatico.domain.model.commons.AmountPolicy;
 import br.com.anybank.pixautomatico.domain.model.commons.CollectionDates;
@@ -128,6 +127,74 @@ class DynamoDbCommandUnitOfWorkTest {
         ArgumentCaptor<TransactWriteItemsRequest> captor = ArgumentCaptor.forClass(TransactWriteItemsRequest.class);
         verify(dynamoDbClient).transactWriteItems(captor.capture());
         assertThat(captor.getValue().transactItems()).hasSize(2);
+    }
+
+    @Test
+    void should_BuildDeleteAndPutAndSiblingConditionCheck_When_QrCodeRotatesSortKey() {
+        Authorization qrAuth = Authorization.scanQrCode(
+                new RecurrenceId("RR2222222220261030njua7shf40k"),
+                JourneyType.JOURNEY_2,
+                Frequency.MNTH,
+                new CollectionDates(LocalDate.of(2026, 11, 15), null),
+                new AmountPolicy(new Money(new BigDecimal("49.90")), null),
+                new Creditor("Streaming S.A.", new Document("11222333000181"), new Ispb("22222222")),
+                new Payer(new Document("52998224725"), new PayerAccount("0001", "1111108"), new Ispb("11111111")),
+                null,
+                new ContractReference("CONTR-001", "Plano"),
+                Instant.parse("2026-10-30T09:00:00Z"),
+                Instant.parse("2026-10-31T10:00:00Z")
+        );
+        AuthorizationPersistenceEntityAssembler assembler = new AuthorizationPersistenceEntityAssembler();
+        AuthorizationPersistenceEntityDisassembler disassembler = new AuthorizationPersistenceEntityDisassembler();
+        Authorization persistedQr = disassembler.toDomain(assembler.toAttributeMap(qrAuth, 1L));
+        String oldSortKey = persistedQr.sortKeyValue();
+
+        persistedQr.refreshFromQrCode(
+                JourneyType.JOURNEY_2,
+                Frequency.MNTH,
+                new CollectionDates(LocalDate.of(2026, 11, 15), null),
+                new AmountPolicy(new Money(new BigDecimal("79.90")), null),
+                new Creditor("Streaming S.A.", new Document("11222333000181"), new Ispb("22222222")),
+                new Payer(new Document("52998224725"), new PayerAccount("0001", "1111108"), new Ispb("11111111")),
+                null,
+                new ContractReference("CONTR-001", "Plano Gold"),
+                Instant.parse("2026-10-31T10:05:00Z")
+        );
+
+        Authorization sibling = disassembler.toDomain(assembler.toAttributeMap(sampleAuthorization(), 1L));
+
+        when(dynamoDbClient.getItem(any(GetItemRequest.class)))
+                .thenReturn(GetItemResponse.builder().build());
+        when(dynamoDbClient.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .thenReturn(TransactWriteItemsResponse.builder().build());
+
+        AuthorizationCommandOutput output = AuthorizationCommandOutput.fromAuthorization(persistedQr, null, null, null);
+        unitOfWork.executeIdempotent(
+                persistedQr.recurrenceUuid(),
+                new IdempotencyKey("idem-qr-rotate"),
+                Map.of("amount", "79.90"),
+                () -> CommandOutcome.stateAndEventWithSiblings(
+                        persistedQr,
+                        List.of(sibling),
+                        "QR_CODE_AUTHORIZATION_REFRESHED",
+                        persistedQr.id().value(),
+                        output,
+                        br.com.anybank.pixautomatico.domain.model.authorization.OutboundDestination.NONE,
+                        null,
+                        Instant.parse("2026-10-31T10:05:00Z")
+                )
+        );
+
+        ArgumentCaptor<TransactWriteItemsRequest> captor = ArgumentCaptor.forClass(TransactWriteItemsRequest.class);
+        verify(dynamoDbClient).transactWriteItems(captor.capture());
+        var txItems = captor.getValue().transactItems();
+        assertThat(txItems).hasSize(4);
+        assertThat(txItems.get(0).delete()).isNotNull();
+        assertThat(txItems.get(0).delete().key().get("requestId").s()).isEqualTo(oldSortKey);
+        assertThat(txItems.get(1).put()).isNotNull();
+        assertThat(txItems.get(1).put().item().get("requestId").s()).isEqualTo(persistedQr.sortKeyValue());
+        assertThat(txItems.get(2).conditionCheck()).isNotNull();
+        assertThat(txItems.get(3).put()).isNotNull();
     }
 
     @Test
@@ -269,10 +336,12 @@ class DynamoDbCommandUnitOfWorkTest {
         Authorization restored = disassembler.toDomain(item);
 
         assertThat(restored.id()).isEqualTo(auth.id());
+        assertThat(restored.sortKeyValue()).isEqualTo(auth.sortKeyValue());
+        assertThat(restored.confirmationStatusInformationIdValue()).isEqualTo(auth.confirmationStatusInformationIdValue());
         assertThat(restored.status()).isEqualTo(AuthorizationStatus.CONFIRMED);
         assertThat(restored.payerMunicipalityCodeValue()).isEqualTo("3550308");
         assertThat(restored.version()).isEqualTo(2L);
-        assertThat(item.get("gsiStatusSortKey").s()).startsWith("CONFIRMED#");
+        assertThat(item.get("gsiStatusSortKey").s()).startsWith("CONFIRMED#").endsWith("#" + auth.sortKeyValue());
     }
 
     @Test
@@ -305,4 +374,3 @@ class DynamoDbCommandUnitOfWorkTest {
                 ));
     }
 }
-

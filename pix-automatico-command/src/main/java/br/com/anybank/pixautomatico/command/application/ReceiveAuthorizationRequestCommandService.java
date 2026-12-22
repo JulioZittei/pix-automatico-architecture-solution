@@ -28,7 +28,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Optional;
+import java.util.List;
 import java.util.UUID;
 
 @Slf4j
@@ -61,8 +61,8 @@ public class ReceiveAuthorizationRequestCommandService {
             RequestId requestId = new RequestId(input.requestId());
             RecurrenceType.fromCode(input.recurrenceType());
 
-            Optional<Authorization> existing = authorizations.ofId(recurrenceId);
-            if (existing.isPresent() && existing.get().isActive()) {
+            List<Authorization> existingItems = authorizations.allOfRecurrenceId(recurrenceId);
+            if (hasBlockingAuthorization(existingItems, requestId)) {
                 return buildRejectionOutcome(input, recurrenceUuid, RejectionReason.AM05, now);
             }
 
@@ -82,8 +82,8 @@ public class ReceiveAuthorizationRequestCommandService {
                     input.requestExpiresAt()
             );
 
-            log.info("Accepted authorization request recurrenceId={} payerDoc={} account={}",
-                    created.id(), LogMasker.maskDocument(created.payerDocumentValue()),
+            log.info("Accepted authorization request recurrenceId={} requestId={} payerDoc={} account={}",
+                    created.id(), created.sortKeyValue(), LogMasker.maskDocument(created.payerDocumentValue()),
                     LogMasker.maskAccount(created.payerBranch(), created.payerAccountNumber()));
 
             String outboundJson = messageFactory.createRequestAcceptedJson(created, now);
@@ -93,8 +93,9 @@ public class ReceiveAuthorizationRequestCommandService {
                     MandateStatus.PDNG.name(),
                     null
             );
-            return CommandOutcome.stateAndEvent(
+            return CommandOutcome.stateAndEventWithSiblings(
                     created,
+                    existingItems,
                     "AUTHORIZATION_REQUEST_ACCEPTED",
                     created.id().value(),
                     output,
@@ -107,6 +108,15 @@ public class ReceiveAuthorizationRequestCommandService {
                     input.recurrenceId(), ex.rejectionReason(), ex.getMessage());
             return buildRejectionOutcome(input, recurrenceUuid, ex.rejectionReason(), now);
         }
+    }
+
+    private static boolean hasBlockingAuthorization(List<Authorization> existingItems, RequestId incomingRequestId) {
+        return existingItems.stream().anyMatch(item ->
+                item.isConfirmed()
+                        || item.isConfirmationDispatched()
+                        || (item.isJourney1() && item.isPending())
+                        || item.sortKeyValue().equals(incomingRequestId.value())
+        );
     }
 
     private CommandOutcome buildRejectionOutcome(

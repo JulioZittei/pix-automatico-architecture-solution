@@ -7,7 +7,12 @@ public record ContractReference(String contractNumber, String description) {
     private static final int MAX_LENGTH = 35;
 
     public ContractReference {
-        contractNumber = FieldValidations.requireMaxLength(contractNumber, MAX_LENGTH, "contractNumber");
+        if (contractNumber != null && !contractNumber.trim().isEmpty()) {
+            contractNumber = FieldValidations.requireMaxLength(contractNumber, MAX_LENGTH, "contractNumber");
+        }
+        if (contractNumber != null && contractNumber.trim().isEmpty()) {
+            contractNumber = null;
+        }
         if (description != null && !description.trim().isEmpty()) {
             description = FieldValidations.requireMaxLength(description, MAX_LENGTH, "description");
         }
@@ -15,5 +20,8 @@ public record ContractReference(String contractNumber, String description) {
             description = null;
         }
     }
-}
 
+    public boolean hasContractNumber() {
+        return contractNumber != null && !contractNumber.isEmpty();
+    }
+}

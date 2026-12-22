@@ -38,6 +38,7 @@ OUTBOUND_CANCEL_REQ_Q = os.getenv("SQS_CANCEL_REQUEST_OUTBOUND", "cancellation-r
 
 _received_lock = threading.Lock()
 _received_messages: list[dict[str, Any]] = []
+_pending_j1_by_recurrence: dict[str, str] = {}
 
 
 def _random_suffix(length: int) -> str:
@@ -155,6 +156,21 @@ def _poll_outbound_loop() -> None:
                     }
                     with _received_lock:
                         _received_messages.append(record)
+                        rec_id = parsed.get("recurrenceId", "")
+                        orig_ref = parsed.get("originalMessageReferenceId", "")
+                        if (
+                            queue_name == OUTBOUND_AUTH_RESP_Q
+                            and parsed.get("accepted") is True
+                            and parsed.get("mandateStatus") == "PDNG"
+                            and orig_ref.startswith("SC")
+                        ):
+                            _pending_j1_by_recurrence[rec_id] = orig_ref
+                        if (
+                            queue_name == OUTBOUND_AUTH_RESP_Q
+                            and parsed.get("accepted") is False
+                            and _pending_j1_by_recurrence.get(rec_id) == orig_ref
+                        ):
+                            _pending_j1_by_recurrence.pop(rec_id, None)
                     logger.info(
                         "Consumed outbound message from queue=%s recurrenceId=%s mandateStatus=%s",
                         queue_name,
@@ -167,13 +183,30 @@ def _poll_outbound_loop() -> None:
                         and parsed.get("accepted") is True
                         and parsed.get("mandateStatus") == "CFDB"
                     ):
+                        rec_id = parsed.get("recurrenceId", "")
                         ack_payload = _build_default_ack(
                             {
-                                "recurrenceId": parsed.get("recurrenceId", ""),
+                                "recurrenceId": rec_id,
                                 "originalMessageReferenceId": parsed.get("statusInformationId", ""),
                             }
                         )
                         _send_sqs(sqs, INBOUND_AUTH_RESP_Q, ack_payload)
+                        with _received_lock:
+                            pending_j1_req_id = _pending_j1_by_recurrence.pop(rec_id, None)
+                        if pending_j1_req_id and parsed.get("journey") in (2, 3, 4):
+                            auto_cancel_payload = _build_default_cancellation(
+                                {
+                                    "recurrenceId": rec_id,
+                                    "requestId": pending_j1_req_id,
+                                    "cancellationReason": "SLCR",
+                                }
+                            )
+                            logger.info(
+                                "Auto-canceling pending Journey 1 requestId=%s after QR Code activation recurrenceId=%s",
+                                pending_j1_req_id,
+                                rec_id,
+                            )
+                            _send_sqs(sqs, INBOUND_CANCEL_REQ_Q, auto_cancel_payload)
                     if (
                         AUTO_ACK_CFDB
                         and queue_name == OUTBOUND_CANCEL_REQ_Q
@@ -219,10 +252,20 @@ class SimulatorHandler(BaseHTTPRequestHandler):
 
         if self.path == "/simulator/stimuli/authorization-request":
             sent = _send_sqs(sqs, INBOUND_AUTH_REQ_Q, _build_default_auth_request(overrides))
+            with _received_lock:
+                rec_id = sent.get("recurrenceId", "")
+                req_id = sent.get("requestId", "")
+                if rec_id and req_id and rec_id not in _pending_j1_by_recurrence:
+                    _pending_j1_by_recurrence[rec_id] = req_id
             self._write_json(201, sent)
             return
         if self.path == "/simulator/stimuli/cancellation-request":
             sent = _send_sqs(sqs, INBOUND_CANCEL_REQ_Q, _build_default_cancellation(overrides))
+            with _received_lock:
+                rec_id = sent.get("recurrenceId", "")
+                target_req_id = sent.get("requestId")
+                if rec_id and (not target_req_id or _pending_j1_by_recurrence.get(rec_id) == target_req_id):
+                    _pending_j1_by_recurrence.pop(rec_id, None)
             self._write_json(201, sent)
             return
         if self.path == "/simulator/stimuli/authorization-ack":

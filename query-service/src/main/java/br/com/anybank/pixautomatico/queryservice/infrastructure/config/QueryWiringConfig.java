@@ -1,6 +1,11 @@
 package br.com.anybank.pixautomatico.queryservice.infrastructure.config;
 
 import br.com.anybank.pixautomatico.query.application.AuthorizationQueryService;
+import br.com.anybank.pixautomatico.query.application.AuthorizationQueryUseCaseFactory;
+import br.com.anybank.pixautomatico.query.application.DdaAuthorizationQueryService;
+import br.com.anybank.pixautomatico.query.application.EmprestimoAuthorizationQueryService;
+import br.com.anybank.pixautomatico.query.application.SeguroAuthorizationQueryService;
+import br.com.anybank.pixautomatico.query.application.usecase.ProductAuthorizationQueryUseCase;
 import br.com.anybank.pixautomatico.query.infrastructure.persistence.AuthorizationsQueryProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,6 +17,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClientBuilder;
 
 import java.net.URI;
 import java.time.Clock;
+import java.util.List;
 
 @Configuration
 public class QueryWiringConfig {
@@ -58,8 +64,38 @@ public class QueryWiringConfig {
         return new AuthorizationQueryService(queryProvider, clock);
     }
 
+    @Bean
+    public DdaAuthorizationQueryService ddaAuthorizationQueryService(
+            AuthorizationsQueryProvider queryProvider,
+            Clock clock
+    ) {
+        return new DdaAuthorizationQueryService(queryProvider, clock);
+    }
+
+    @Bean
+    public SeguroAuthorizationQueryService seguroAuthorizationQueryService(
+            AuthorizationsQueryProvider queryProvider,
+            Clock clock
+    ) {
+        return new SeguroAuthorizationQueryService(queryProvider, clock);
+    }
+
+    @Bean
+    public EmprestimoAuthorizationQueryService emprestimoAuthorizationQueryService(
+            AuthorizationsQueryProvider queryProvider,
+            Clock clock
+    ) {
+        return new EmprestimoAuthorizationQueryService(queryProvider, clock);
+    }
+
+    @Bean
+    public AuthorizationQueryUseCaseFactory authorizationQueryUseCaseFactory(
+            List<ProductAuthorizationQueryUseCase> queryServices
+    ) {
+        return new AuthorizationQueryUseCaseFactory(queryServices);
+    }
+
     private static boolean hasText(String value) {
         return value != null && !value.isBlank();
     }
 }
-

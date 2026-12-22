@@ -9,9 +9,11 @@ import java.time.LocalDate;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record AuthorizationSummaryOutput(
+        String productType,
         String recurrenceId,
         String recurrenceUuid,
-        int journey,
+        String requestId,
+        Integer journey,
         String status,
         String frequency,
         LocalDate firstCollectionDate,
@@ -26,9 +28,11 @@ public record AuthorizationSummaryOutput(
 
     public static AuthorizationSummaryOutput fromDomain(Authorization auth, String projectedStatus) {
         return new AuthorizationSummaryOutput(
+                auth.productType().name(),
                 auth.id().value(),
                 auth.recurrenceUuid().toString(),
-                auth.journey().number(),
+                auth.requestIdValue(),
+                auth.journey() == null ? null : auth.journey().number(),
                 projectedStatus,
                 auth.frequency().name(),
                 auth.firstCollectionDate(),
@@ -42,4 +46,3 @@ public record AuthorizationSummaryOutput(
         );
     }
 }
-

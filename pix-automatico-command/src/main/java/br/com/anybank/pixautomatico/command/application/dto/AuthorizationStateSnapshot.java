@@ -13,6 +13,7 @@ import java.util.UUID;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record AuthorizationStateSnapshot(
+        String productType,
         String recurrenceId,
         String recurrenceUuid,
         String accountUuid,
@@ -52,11 +53,12 @@ public record AuthorizationStateSnapshot(
 
     public static AuthorizationStateSnapshot fromAuthorization(Authorization auth, Long effectiveVersion) {
         return new AuthorizationStateSnapshot(
+                auth.productType().name(),
                 auth.id().value(),
                 auth.recurrenceUuid().toString(),
                 auth.accountUuid().toString(),
                 auth.requestIdValue(),
-                auth.journey().number(),
+                auth.journey() == null ? null : auth.journey().number(),
                 auth.status().name(),
                 auth.recurrenceType().name(),
                 auth.frequency().name(),
@@ -101,6 +103,7 @@ public record AuthorizationStateSnapshot(
         DebtorData debtor = input.debtor();
         String accountUuid = resolveAccountUuid(payer);
         return new AuthorizationStateSnapshot(
+                "PIX_AUTOMATICO",
                 input.recurrenceId(),
                 recurrenceUuid.toString(),
                 accountUuid,
@@ -148,11 +151,12 @@ public record AuthorizationStateSnapshot(
     ) {
         if (existing != null) {
             return new AuthorizationStateSnapshot(
+                    existing.productType().name(),
                     existing.id().value(),
                     existing.recurrenceUuid().toString(),
                     existing.accountUuid().toString(),
                     existing.requestIdValue(),
-                    existing.journey().number(),
+                    existing.journey() == null ? null : existing.journey().number(),
                     existing.status().name(),
                     existing.recurrenceType().name(),
                     existing.frequency().name(),
@@ -186,6 +190,7 @@ public record AuthorizationStateSnapshot(
             );
         }
         return new AuthorizationStateSnapshot(
+                "PIX_AUTOMATICO",
                 input.recurrenceId(),
                 recurrenceUuid.toString(),
                 null,

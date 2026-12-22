@@ -15,13 +15,18 @@ public class AuthorizationPersistenceEntityAssembler {
     public Map<String, AttributeValue> toAttributeMap(Authorization auth, long nextVersion) {
         Map<String, AttributeValue> item = new HashMap<>();
         String recurrenceUuid = auth.recurrenceUuid().toString();
+        String sortKeyValue = auth.sortKeyValue();
+        putString(item, "productType", auth.productType().name());
         putString(item, "recurrenceUuid", recurrenceUuid);
+        putString(item, "requestId", sortKeyValue);
         putString(item, "recurrenceId", auth.id().value());
+        putString(item, "confirmationStatusInformationId", auth.confirmationStatusInformationIdValue());
         putString(item, "accountUuid", auth.accountUuid().toString());
         putString(item, "payerDocument", auth.payerDocumentValue());
-        putString(item, "gsiStatusSortKey", auth.status().name() + "#" + recurrenceUuid);
-        putString(item, "requestId", auth.requestIdValue());
-        item.put("journey", AttributeValue.fromN(Integer.toString(auth.journey().number())));
+        putString(item, "gsiStatusSortKey", auth.status().name() + "#" + recurrenceUuid + "#" + sortKeyValue);
+        if (auth.journey() != null) {
+            item.put("journey", AttributeValue.fromN(Integer.toString(auth.journey().number())));
+        }
         putString(item, "status", auth.status().name());
         putString(item, "recurrenceType", auth.recurrenceType().name());
         putString(item, "frequency", auth.frequency().name());

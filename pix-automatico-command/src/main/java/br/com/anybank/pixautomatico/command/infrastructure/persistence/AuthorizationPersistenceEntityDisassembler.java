@@ -19,10 +19,12 @@ import br.com.anybank.pixautomatico.domain.model.commons.Money;
 import br.com.anybank.pixautomatico.domain.model.commons.MunicipalityCode;
 import br.com.anybank.pixautomatico.domain.model.commons.Payer;
 import br.com.anybank.pixautomatico.domain.model.commons.PayerAccount;
+import br.com.anybank.pixautomatico.domain.model.commons.ProductType;
 import br.com.anybank.pixautomatico.domain.model.commons.RecurrenceId;
 import br.com.anybank.pixautomatico.domain.model.commons.RecurrenceType;
 import br.com.anybank.pixautomatico.domain.model.commons.RejectionReason;
 import br.com.anybank.pixautomatico.domain.model.commons.RequestId;
+import br.com.anybank.pixautomatico.domain.model.commons.StatusInformationId;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 
 import java.math.BigDecimal;
@@ -34,18 +36,32 @@ import java.util.UUID;
 public class AuthorizationPersistenceEntityDisassembler {
 
     public Authorization toDomain(Map<String, AttributeValue> item) {
-        String requestIdStr = readString(item, "requestId");
+        ProductType productType = ProductType.fromCodeOrDefault(readString(item, "productType"));
+        String sortKeyStr = readString(item, "requestId");
+        RequestId requestId = parseRequestIdIfSolicitation(sortKeyStr);
+        StatusInformationId statusInfoId = parseStatusInfoIdIfStatus(sortKeyStr);
+        String confirmationStatusStr = readString(item, "confirmationStatusInformationId");
         String debtorName = readString(item, "debtorName");
         String debtorDoc = readString(item, "debtorDocument");
         String municipality = readString(item, "payerMunicipalityCode");
         String rejection = readString(item, "rejectionReason");
         String cancellation = readString(item, "cancellationReason");
         String cancelerDoc = readString(item, "cancelerDocument");
+        String creditorIspb = readString(item, "creditorIspb");
+        String payerIspb = readString(item, "payerIspb");
+        JourneyType journey = item.containsKey("journey") && item.get("journey").n() != null
+                ? JourneyType.fromNumber(Integer.parseInt(item.get("journey").n()))
+                : null;
 
         return Authorization.existing()
+                .productType(productType)
                 .id(new RecurrenceId(readString(item, "recurrenceId")))
-                .requestId(requestIdStr == null ? null : new RequestId(requestIdStr))
-                .journey(JourneyType.fromNumber(Integer.parseInt(item.get("journey").n())))
+                .requestId(requestId)
+                .statusInformationId(statusInfoId)
+                .confirmationStatusInformationId(
+                        confirmationStatusStr == null ? null : new StatusInformationId(confirmationStatusStr)
+                )
+                .journey(journey)
                 .status(AuthorizationStatus.valueOf(readString(item, "status")))
                 .recurrenceType(RecurrenceType.fromCode(readString(item, "recurrenceType")))
                 .frequency(Frequency.fromCode(readString(item, "frequency")))
@@ -61,12 +77,12 @@ public class AuthorizationPersistenceEntityDisassembler {
                 .creditor(new Creditor(
                         readString(item, "creditorName"),
                         new Document(readString(item, "creditorDocument")),
-                        new Ispb(readString(item, "creditorIspb"))
+                        creditorIspb == null ? null : new Ispb(creditorIspb)
                 ))
                 .payer(new Payer(
                         new Document(readString(item, "payerDocument")),
                         new PayerAccount(readString(item, "payerBranch"), readString(item, "payerAccountNumber")),
-                        new Ispb(readString(item, "payerIspb"))
+                        payerIspb == null ? null : new Ispb(payerIspb)
                 ))
                 .debtor(debtorName == null ? null : new Debtor(debtorName, new Document(debtorDoc)))
                 .contractReference(new ContractReference(
@@ -102,6 +118,20 @@ public class AuthorizationPersistenceEntityDisassembler {
                 readInstant(item, "createdAt"),
                 Long.parseLong(item.get("ttl").n())
         );
+    }
+
+    private static RequestId parseRequestIdIfSolicitation(String rawSortKey) {
+        if (rawSortKey != null && rawSortKey.startsWith("SC")) {
+            return new RequestId(rawSortKey);
+        }
+        return null;
+    }
+
+    private static StatusInformationId parseStatusInfoIdIfStatus(String rawSortKey) {
+        if (rawSortKey != null && !rawSortKey.startsWith("SC")) {
+            return new StatusInformationId(rawSortKey);
+        }
+        return null;
     }
 
     private static String readString(Map<String, AttributeValue> item, String key) {

@@ -7,14 +7,14 @@ awslocal dynamodb create-table \
   --table-name pix-authorizations-state \
   --attribute-definitions \
     AttributeName=recurrenceUuid,AttributeType=S \
-    AttributeName=recurrenceId,AttributeType=S \
+    AttributeName=requestId,AttributeType=S \
     AttributeName=payerDocument,AttributeType=S \
     AttributeName=gsiStatusSortKey,AttributeType=S \
     AttributeName=status,AttributeType=S \
     AttributeName=requestExpiresAtEpochMillis,AttributeType=N \
   --key-schema \
     AttributeName=recurrenceUuid,KeyType=HASH \
-    AttributeName=recurrenceId,KeyType=RANGE \
+    AttributeName=requestId,KeyType=RANGE \
   --global-secondary-indexes '[
     {
       "IndexName": "gsi-payer-status",

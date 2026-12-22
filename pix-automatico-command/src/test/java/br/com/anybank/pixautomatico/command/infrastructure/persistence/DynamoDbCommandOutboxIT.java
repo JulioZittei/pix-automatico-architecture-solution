@@ -1,12 +1,15 @@
 package br.com.anybank.pixautomatico.command.infrastructure.persistence;
 
+import br.com.anybank.pixautomatico.command.application.AcknowledgeAuthorizationCommandService;
 import br.com.anybank.pixautomatico.command.application.CancelAuthorizationCommandService;
 import br.com.anybank.pixautomatico.command.application.ConfirmAuthorizationCommandService;
 import br.com.anybank.pixautomatico.command.application.ExpireAuthorizationCommandService;
 import br.com.anybank.pixautomatico.command.application.ReceiveAuthorizationRequestCommandService;
 import br.com.anybank.pixautomatico.command.application.UpsertQrCodeAuthorizationCommandService;
+import br.com.anybank.pixautomatico.command.application.dto.AcknowledgeAuthorizationInput;
 import br.com.anybank.pixautomatico.command.application.dto.AuthorizationCommandOutput;
 import br.com.anybank.pixautomatico.command.application.dto.CancelAuthorizationByPayerInput;
+import br.com.anybank.pixautomatico.command.application.dto.CancelAuthorizationByReceiverInput;
 import br.com.anybank.pixautomatico.command.application.dto.CommandExecutionResult;
 import br.com.anybank.pixautomatico.command.application.dto.ConfirmAuthorizationInput;
 import br.com.anybank.pixautomatico.command.application.dto.CreditorData;
@@ -16,6 +19,7 @@ import br.com.anybank.pixautomatico.command.application.dto.UpsertQrCodeAuthoriz
 import br.com.anybank.pixautomatico.command.infrastructure.messaging.OutboundMessageFactory;
 import br.com.anybank.pixautomatico.domain.model.AuthorizationConflictException;
 import br.com.anybank.pixautomatico.domain.model.IdempotencyConflictException;
+import br.com.anybank.pixautomatico.domain.model.authorization.Authorization;
 import br.com.anybank.pixautomatico.domain.model.authorization.AuthorizationEvent;
 import br.com.anybank.pixautomatico.domain.model.commons.DeterministicUuid;
 import br.com.anybank.pixautomatico.domain.model.commons.IdempotencyKey;
@@ -49,6 +53,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -83,7 +88,7 @@ class DynamoDbCommandOutboxIT {
                 .tableName(tableNames.stateTableName())
                 .attributeDefinitions(
                         AttributeDefinition.builder().attributeName("recurrenceUuid").attributeType(ScalarAttributeType.S).build(),
-                        AttributeDefinition.builder().attributeName("recurrenceId").attributeType(ScalarAttributeType.S).build(),
+                        AttributeDefinition.builder().attributeName("requestId").attributeType(ScalarAttributeType.S).build(),
                         AttributeDefinition.builder().attributeName("payerDocument").attributeType(ScalarAttributeType.S).build(),
                         AttributeDefinition.builder().attributeName("gsiStatusSortKey").attributeType(ScalarAttributeType.S).build(),
                         AttributeDefinition.builder().attributeName("status").attributeType(ScalarAttributeType.S).build(),
@@ -91,7 +96,7 @@ class DynamoDbCommandOutboxIT {
                 )
                 .keySchema(
                         KeySchemaElement.builder().attributeName("recurrenceUuid").keyType(KeyType.HASH).build(),
-                        KeySchemaElement.builder().attributeName("recurrenceId").keyType(KeyType.RANGE).build()
+                        KeySchemaElement.builder().attributeName("requestId").keyType(KeyType.RANGE).build()
                 )
                 .globalSecondaryIndexes(
                         GlobalSecondaryIndex.builder()
@@ -141,15 +146,25 @@ class DynamoDbCommandOutboxIT {
     }
 
     @Test
-    void shouldPersistAtomicallyWithUuidKeysReplayIdempotentlyRefreshQrAndConfirm() {
+    void shouldPersistAtomicallyRotateQrCodeStatusIdInSingleRowAndHandleJ1ReplacementAndJ2Activation() {
         Clock clock = Clock.systemUTC();
         JsonMapper mapper = JsonMapper.builder().build();
         var qrService = new UpsertQrCodeAuthorizationCommandService(repository, unitOfWork, clock);
         var confirmService = new ConfirmAuthorizationCommandService(
                 repository, unitOfWork, new OutboundMessageFactory(mapper), clock
         );
+        var ackService = new AcknowledgeAuthorizationCommandService(
+                repository, unitOfWork, new OutboundMessageFactory(mapper), clock
+        );
+        var cancelService = new CancelAuthorizationCommandService(
+                repository, unitOfWork, new OutboundMessageFactory(mapper), clock
+        );
+        var receiveService = new ReceiveAuthorizationRequestCommandService(
+                repository, unitOfWork, new OutboundMessageFactory(mapper), clock
+        );
 
         String recIdStr = "RR1234567820260501IT000000001";
+        RecurrenceId recId = new RecurrenceId(recIdStr);
         UpsertQrCodeAuthorizationInput scan1 = UpsertQrCodeAuthorizationInput.builder()
                 .idempotencyKey("idem-it-scan-1")
                 .journey(2)
@@ -166,12 +181,14 @@ class DynamoDbCommandOutboxIT {
         CommandExecutionResult<AuthorizationCommandOutput> r1 = qrService.execute(scan1);
         assertThat(r1.replayedFromIdempotency()).isFalse();
         assertThat(r1.output().status()).isEqualTo("PENDING");
+        String firstQrStatusId = r1.output().requestId();
+        assertThat(firstQrStatusId).startsWith("IS87654321");
 
-        UUID expectedRecUuid = DeterministicUuid.fromRecurrenceId(new RecurrenceId(recIdStr));
+        UUID expectedRecUuid = DeterministicUuid.fromRecurrenceId(recId);
         assertThat(r1.output().recurrenceUuid()).isEqualTo(expectedRecUuid.toString());
 
         assertThat(repository.ofRecurrenceAndAccount(
-                new RecurrenceId(recIdStr),
+                recId,
                 new PayerAccount("0001", "123456")
         )).isPresent();
 
@@ -206,12 +223,20 @@ class DynamoDbCommandOutboxIT {
                 .payer(new PayerData("52998224725", "0001", "123456", "87654321"))
                 .contractNumber("CT-IT-1")
                 .build();
-        qrService.execute(scan2);
-        assertThat(repository.ofId(new RecurrenceId(recIdStr)).orElseThrow().fixedAmountValue())
-                .isEqualByComparingTo("85.00");
+        CommandExecutionResult<AuthorizationCommandOutput> r2 = qrService.execute(scan2);
+        String secondQrStatusId = r2.output().requestId();
+        assertThat(secondQrStatusId).startsWith("IS87654321").isNotEqualTo(firstQrStatusId);
 
-        confirmService.execute(new ConfirmAuthorizationInput("idem-it-confirm-1", recIdStr, 2, "3550308"));
-        assertThat(repository.ofId(new RecurrenceId(recIdStr)).orElseThrow().status().name()).isEqualTo("PENDING");
+        // Exactly ONE row must exist in DynamoDB for this QR Code recurrence, and old IS key must be gone!
+        List<Authorization> qrPartitionItems = repository.allOfRecurrenceId(recId);
+        assertThat(qrPartitionItems).hasSize(1);
+        assertThat(qrPartitionItems.getFirst().sortKeyValue()).isEqualTo(secondQrStatusId);
+        assertThat(qrPartitionItems.getFirst().fixedAmountValue()).isEqualByComparingTo("85.00");
+        assertThat(repository.ofRecurrenceAndRequestId(recId, firstQrStatusId)).isEmpty();
+
+        confirmService.execute(new ConfirmAuthorizationInput("idem-it-confirm-1", recIdStr, secondQrStatusId, 2, "3550308"));
+        Authorization confirmingQr = repository.ofId(recId).orElseThrow();
+        assertThat(confirmingQr.status().name()).isEqualTo("PENDING");
         Optional<AuthorizationEvent> confirmEvent = unitOfWork.findByRecurrenceUuidAndIdempotencyKey(
                 expectedRecUuid, new IdempotencyKey("idem-it-confirm-1")
         );
@@ -220,14 +245,11 @@ class DynamoDbCommandOutboxIT {
         assertThat(confirmEvent.get().eventType()).isEqualTo("AUTHORIZATION_CONFIRMATION_SENT");
         assertThat(confirmEvent.get().stateSnapshot()).contains("\"creditorName\":\"Streaming IT\"");
 
-        var ackService = new br.com.anybank.pixautomatico.command.application.AcknowledgeAuthorizationCommandService(
-                repository, unitOfWork, new OutboundMessageFactory(mapper), clock
-        );
-        ackService.execute(new br.com.anybank.pixautomatico.command.application.dto.AcknowledgeAuthorizationInput(
+        ackService.execute(new AcknowledgeAuthorizationInput(
                 "M2222222212345678901234567890123", "12345678", "IS1234567820260501itack000001",
-                "IS8765432120260501itorg000001", recIdStr, true, null
+                confirmingQr.confirmationStatusInformationIdValue(), recIdStr, true, null
         ));
-        assertThat(repository.ofId(new RecurrenceId(recIdStr)).orElseThrow().status().name()).isEqualTo("CONFIRMED");
+        assertThat(repository.ofId(recId).orElseThrow().status().name()).isEqualTo("CONFIRMED");
 
         UpsertQrCodeAuthorizationInput scanAfterConfirm = UpsertQrCodeAuthorizationInput.builder()
                 .idempotencyKey("idem-it-scan-3")
@@ -244,9 +266,6 @@ class DynamoDbCommandOutboxIT {
         assertThatThrownBy(() -> qrService.execute(scanAfterConfirm))
                 .isInstanceOf(AuthorizationConflictException.class);
 
-        var cancelService = new CancelAuthorizationCommandService(
-                repository, unitOfWork, new OutboundMessageFactory(mapper), clock
-        );
         var c1 = cancelService.cancelByPayer(new CancelAuthorizationByPayerInput(
                 "idem-it-cancel-1", recIdStr, "SLDB", "52998224725"
         ));
@@ -257,12 +276,87 @@ class DynamoDbCommandOutboxIT {
         ));
         assertThat(c2.output().status()).isEqualTo("CANCELED");
 
+        // Journey 1 replacement & coexistence with Journey 2 activation
+        String multiRecStr = "RR1234567820260501ITMULTI0001";
+        RecurrenceId multiRecId = new RecurrenceId(multiRecStr);
+        Instant now = Instant.now();
+        receiveService.execute(ReceiveAuthorizationRequestInput.builder()
+                .messageId("M12345678ABCDEFGHIJKLMNOPQRSTU01")
+                .senderIspb("12345678")
+                .recurrenceId(multiRecStr)
+                .requestId("SC1234567820260501ITREQ000001")
+                .recurrenceType("RCUR")
+                .frequency("MNTH")
+                .firstCollectionDate(LocalDate.now().plusDays(15))
+                .mandatory(false)
+                .amount(new BigDecimal("60.00"))
+                .creditor(new CreditorData("Streaming IT", "11222333000181", "12345678"))
+                .payer(new PayerData("52998224725", "0001", "123456", "87654321"))
+                .contractNumber("CT-M-1")
+                .recurrenceCreatedAt(now)
+                .requestCreatedAt(now)
+                .requestExpiresAt(now.plusSeconds(3600))
+                .build());
+
+        // Second J1 while first is still PENDING -> rejected with AM05
+        var rejectedSecondJ1 = receiveService.execute(ReceiveAuthorizationRequestInput.builder()
+                .messageId("M12345678ABCDEFGHIJKLMNOPQRSTU02")
+                .senderIspb("12345678")
+                .recurrenceId(multiRecStr)
+                .requestId("SC1234567820260501ITREQ000002")
+                .recurrenceType("RCUR")
+                .frequency("MNTH")
+                .firstCollectionDate(LocalDate.now().plusDays(15))
+                .mandatory(false)
+                .amount(new BigDecimal("70.00"))
+                .creditor(new CreditorData("Streaming IT", "11222333000181", "12345678"))
+                .payer(new PayerData("52998224725", "0001", "123456", "87654321"))
+                .contractNumber("CT-M-2")
+                .recurrenceCreatedAt(now)
+                .requestCreatedAt(now)
+                .requestExpiresAt(now.plusSeconds(3600))
+                .build());
+        assertThat(rejectedSecondJ1.output().accepted()).isFalse();
+        assertThat(rejectedSecondJ1.output().rejectionReason()).isEqualTo("AM05");
+
+        // Receiver cancels SC...000001 -> then sends SC...000003 -> accepted as 2nd row!
+        cancelService.cancelByReceiver(new CancelAuthorizationByReceiverInput(
+                "M12345678ABCDEFGHIJKLMNOPQRSTU03",
+                "12345678",
+                "IC1234567820260501ITCANC00001",
+                multiRecStr,
+                "SC1234567820260501ITREQ000001",
+                "SLCR",
+                "11222333000181",
+                now
+        ));
+        var acceptedThirdJ1 = receiveService.execute(ReceiveAuthorizationRequestInput.builder()
+                .messageId("M12345678ABCDEFGHIJKLMNOPQRSTU04")
+                .senderIspb("12345678")
+                .recurrenceId(multiRecStr)
+                .requestId("SC1234567820260501ITREQ000003")
+                .recurrenceType("RCUR")
+                .frequency("MNTH")
+                .firstCollectionDate(LocalDate.now().plusDays(15))
+                .mandatory(false)
+                .amount(new BigDecimal("75.00"))
+                .creditor(new CreditorData("Streaming IT", "11222333000181", "12345678"))
+                .payer(new PayerData("52998224725", "0001", "123456", "87654321"))
+                .contractNumber("CT-M-3")
+                .recurrenceCreatedAt(now)
+                .requestCreatedAt(now)
+                .requestExpiresAt(now.plusSeconds(3600))
+                .build());
+        assertThat(acceptedThirdJ1.output().accepted()).isTrue();
+        assertThat(repository.allOfRecurrenceId(multiRecId)).hasSize(2);
+
+        // Expiration test
         Instant intakeNow = Instant.parse("2026-10-31T10:00:00Z");
-        var receiveService = new ReceiveAuthorizationRequestCommandService(
+        var fixedReceiveService = new ReceiveAuthorizationRequestCommandService(
                 repository, unitOfWork, new OutboundMessageFactory(mapper), Clock.fixed(intakeNow, ZoneOffset.UTC)
         );
         String expRecId = "RR1234567820260501ITEXP000001";
-        receiveService.execute(ReceiveAuthorizationRequestInput.builder()
+        fixedReceiveService.execute(ReceiveAuthorizationRequestInput.builder()
                 .messageId("M12345678ABCDEFGHIJKLMNOPQRSTUV9")
                 .senderIspb("12345678")
                 .recurrenceId(expRecId)
@@ -288,4 +382,3 @@ class DynamoDbCommandOutboxIT {
         assertThat(repository.ofId(new RecurrenceId(expRecId)).orElseThrow().status().name()).isEqualTo("EXPIRED");
     }
 }
-

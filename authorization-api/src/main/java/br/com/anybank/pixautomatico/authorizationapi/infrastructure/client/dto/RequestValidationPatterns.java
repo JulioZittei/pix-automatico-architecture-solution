@@ -4,6 +4,7 @@ final class RequestValidationPatterns {
 
     static final String RECURRENCE_ID =
             "^[RC][RN][0-9A-Z]{8}[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[a-zA-Z0-9]{11}$";
+    static final String GENERIC_RECURRENCE_ID = "^[a-zA-Z0-9_-]{1,64}$";
     static final String CPF_OR_CNPJ = "^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$";
     static final String CNPJ = "^[0-9A-Z]{12}[0-9]{2}$";
     static final String ISPB = "^[0-9A-Z]{8}$";
@@ -15,8 +16,11 @@ final class RequestValidationPatterns {
     static final String USER_REJECTION_REASON = "^(AP13|AP14)$";
     static final String PAYER_CANCELLATION_REASON =
             "^(ACCL|CPCL|DCSD|ERSL|FRUD|NRES|OTHS|PCFD|SJUD|SLDB)$";
+    static final String REQUEST_ID =
+            "^SC[0-9A-Z]{8}[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[a-zA-Z0-9]{11}$";
+    static final String CONFIRM_REQUEST_OR_STATUS_ID =
+            "^(SC|IS)[0-9A-Z]{8}[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[a-zA-Z0-9]{11}$";
 
     private RequestValidationPatterns() {
     }
 }
-

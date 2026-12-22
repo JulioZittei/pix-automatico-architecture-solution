@@ -11,6 +11,7 @@ public record ReceiverCancellationCommandRequest(
         String senderIspb,
         @NotBlank @Size(max = 64) String cancellationId,
         @NotBlank String recurrenceId,
+        String requestId,
         String cancellationReason,
         String cancelerDocument,
         Instant canceledAt
@@ -21,6 +22,7 @@ public record ReceiverCancellationCommandRequest(
                 senderIspb,
                 cancellationId,
                 recurrenceId,
+                requestId,
                 cancellationReason,
                 cancelerDocument,
                 canceledAt

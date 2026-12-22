@@ -25,6 +25,8 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Slf4j
@@ -48,7 +50,8 @@ public class AcknowledgeAuthorizationCommandService {
 
         return unitOfWork.executeIdempotent(recurrenceUuid, idempotencyKey, input, () -> {
             Instant now = Instant.now(clock);
-            Authorization authorization = authorizations.ofId(recurrenceId)
+            List<Authorization> candidates = authorizations.allOfRecurrenceId(recurrenceId);
+            Authorization authorization = selectTargetAuthorization(candidates, input.originalMessageReferenceId())
                     .orElseThrow(() -> new AuthorizationNotFoundException(recurrenceId.value()));
 
             if (authorization.isPending()) {
@@ -61,6 +64,54 @@ public class AcknowledgeAuthorizationCommandService {
                     "Cannot process receiver response for authorization in status " + authorization.status()
             );
         });
+    }
+
+    private static Optional<Authorization> selectTargetAuthorization(
+            List<Authorization> candidates,
+            String originalMessageReferenceId
+    ) {
+        if (candidates.isEmpty()) {
+            return Optional.empty();
+        }
+        if (originalMessageReferenceId != null && !originalMessageReferenceId.isBlank()) {
+            Optional<Authorization> correlated = candidates.stream()
+                    .filter(item -> originalMessageReferenceId.equals(item.confirmationStatusInformationIdValue())
+                            || originalMessageReferenceId.equals(item.sortKeyValue()))
+                    .findFirst();
+            if (correlated.isPresent()) {
+                return correlated;
+            }
+        }
+        Optional<Authorization> dispatchedPending = candidates.stream()
+                .filter(Authorization::isConfirmationDispatched)
+                .findFirst();
+        if (dispatchedPending.isPresent()) {
+            return dispatchedPending;
+        }
+        Optional<Authorization> anyPending = candidates.stream()
+                .filter(Authorization::isPending)
+                .findFirst();
+        if (anyPending.isPresent()) {
+            return anyPending;
+        }
+        Optional<Authorization> payerCanceled = candidates.stream()
+                .filter(item -> item.isCanceled()
+                        && item.cancellationReason() != null
+                        && item.cancellationReason().isAllowedForPayer())
+                .max(java.util.Comparator.comparing(
+                        Authorization::updatedAt,
+                        java.util.Comparator.nullsFirst(java.util.Comparator.naturalOrder())
+                ));
+        if (payerCanceled.isPresent()) {
+            return payerCanceled;
+        }
+        Optional<Authorization> canceled = candidates.stream()
+                .filter(Authorization::isCanceled)
+                .findFirst();
+        if (canceled.isPresent()) {
+            return canceled;
+        }
+        return Optional.of(candidates.getFirst());
     }
 
     private CommandOutcome handlePendingAuthorizationResponse(
@@ -77,7 +128,8 @@ public class AcknowledgeAuthorizationCommandService {
                     MandateStatus.CFDB.name(),
                     null
             );
-            log.info("Confirmed authorization after receiver acceptance recurrenceId={}", recurrenceId);
+            log.info("Confirmed authorization after receiver acceptance recurrenceId={} requestId={}",
+                    recurrenceId, authorization.sortKeyValue());
             return CommandOutcome.stateAndEvent(
                     authorization,
                     "AUTHORIZATION_CONFIRMED",
@@ -97,7 +149,8 @@ public class AcknowledgeAuthorizationCommandService {
                 null,
                 reason.name()
         );
-        log.warn("Authorization rejected by receiver recurrenceId={} reason={}", recurrenceId, reason);
+        log.warn("Authorization rejected by receiver recurrenceId={} requestId={} reason={}",
+                recurrenceId, authorization.sortKeyValue(), reason);
         return CommandOutcome.stateAndEvent(
                 authorization,
                 "AUTHORIZATION_REJECTED_BY_RECEIVER",

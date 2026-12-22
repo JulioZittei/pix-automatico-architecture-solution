@@ -45,17 +45,19 @@ public class ExpireAuthorizationCommandService {
 
     private int expireSingleCandidate(Authorization candidate) {
         String recurrenceId = candidate.id().value();
+        String sortKeyValue = candidate.sortKeyValue();
         String deterministicIdempotencyUuid = IdempotencyKey.fromComposite(
                 EXPIRATION_IDEMPOTENCY_NAMESPACE,
-                recurrenceId
+                recurrenceId + ":" + sortKeyValue
         ).value();
         try {
             CommandExecutionResult<AuthorizationCommandOutput> result = expire(
-                    new ExpireAuthorizationInput(deterministicIdempotencyUuid, recurrenceId)
+                    new ExpireAuthorizationInput(deterministicIdempotencyUuid, recurrenceId, sortKeyValue)
             );
             return result.replayedFromIdempotency() ? 0 : 1;
         } catch (AuthorizationConflictException | AuthorizationNotFoundException ex) {
-            log.debug("Skipping concurrent expiration for recurrenceId={}: {}", recurrenceId, ex.getMessage());
+            log.debug("Skipping concurrent expiration for recurrenceId={} requestId={}: {}",
+                    recurrenceId, sortKeyValue, ex.getMessage());
             return 0;
         }
     }
@@ -64,11 +66,12 @@ public class ExpireAuthorizationCommandService {
         FieldValidations.requireNonNull(input, "input");
         IdempotencyKey idempotencyKey = new IdempotencyKey(input.idempotencyKey());
         RecurrenceId recurrenceId = new RecurrenceId(input.recurrenceId());
+        String requestId = FieldValidations.requireNonBlank(input.requestId(), "requestId");
         UUID recurrenceUuid = DeterministicUuid.fromRecurrenceId(recurrenceId);
 
         return unitOfWork.executeIdempotent(recurrenceUuid, idempotencyKey, input, () -> {
             Instant now = Instant.now(clock);
-            Authorization authorization = authorizations.ofId(recurrenceId)
+            Authorization authorization = authorizations.ofRecurrenceAndRequestId(recurrenceId, requestId)
                     .orElseThrow(() -> new AuthorizationNotFoundException(recurrenceId.value()));
 
             authorization.expire(now);

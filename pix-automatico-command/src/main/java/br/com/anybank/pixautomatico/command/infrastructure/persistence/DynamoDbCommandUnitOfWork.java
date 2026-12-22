@@ -12,6 +12,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.ConditionCheck;
+import software.amazon.awssdk.services.dynamodb.model.Delete;
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.Put;
@@ -69,7 +71,12 @@ public class DynamoDbCommandUnitOfWork implements CommandUnitOfWork, Authorizati
                 outcome.occurredAt()
         );
 
-        return commitTransactionOrReplayOnRace(outcome.authorization(), event, currentHash);
+        return commitTransactionOrReplayOnRace(
+                outcome.authorization(),
+                outcome.unchangedSiblings(),
+                event,
+                currentHash
+        );
     }
 
     @Override
@@ -93,13 +100,15 @@ public class DynamoDbCommandUnitOfWork implements CommandUnitOfWork, Authorizati
 
     private CommandExecutionResult<AuthorizationCommandOutput> commitTransactionOrReplayOnRace(
             Authorization authorization,
+            List<Authorization> unchangedSiblings,
             AuthorizationEvent event,
             String currentHash
     ) {
         List<TransactWriteItem> items = new ArrayList<>();
         if (authorization != null) {
-            items.add(buildStatePutItem(authorization));
+            appendStateMutations(items, authorization);
         }
+        appendSiblingConditionChecks(items, unchangedSiblings);
         items.add(buildEventPutItem(event));
 
         try {
@@ -125,7 +134,35 @@ public class DynamoDbCommandUnitOfWork implements CommandUnitOfWork, Authorizati
         }
     }
 
-    private TransactWriteItem buildStatePutItem(Authorization authorization) {
+    private void appendStateMutations(List<TransactWriteItem> items, Authorization authorization) {
+        String replacedSortKey = authorization.replacedSortKeyValue();
+        if (replacedSortKey != null) {
+            long expectedVersion = authorization.version() == null ? 1L : authorization.version();
+            long nextVersion = expectedVersion + 1L;
+            Delete deletePrevious = Delete.builder()
+                    .tableName(tableNames.stateTableName())
+                    .key(Map.of(
+                            "recurrenceUuid", AttributeValue.fromS(authorization.recurrenceUuid().toString()),
+                            "requestId", AttributeValue.fromS(replacedSortKey)
+                    ))
+                    .conditionExpression("#ver = :expectedVersion")
+                    .expressionAttributeNames(Map.of("#ver", "version"))
+                    .expressionAttributeValues(Map.of(":expectedVersion", AttributeValue.fromN(Long.toString(expectedVersion))))
+                    .build();
+            Put putRotated = Put.builder()
+                    .tableName(tableNames.stateTableName())
+                    .item(assembler.toAttributeMap(authorization, nextVersion))
+                    .conditionExpression("attribute_not_exists(requestId)")
+                    .build();
+            items.add(TransactWriteItem.builder().delete(deletePrevious).build());
+            items.add(TransactWriteItem.builder().put(putRotated).build());
+            return;
+        }
+
+        items.add(buildStandardStatePutItem(authorization));
+    }
+
+    private TransactWriteItem buildStandardStatePutItem(Authorization authorization) {
         Long currentVersion = authorization.version();
         long nextVersion = currentVersion == null ? 1L : currentVersion + 1L;
         Put.Builder putBuilder = Put.builder()
@@ -133,7 +170,7 @@ public class DynamoDbCommandUnitOfWork implements CommandUnitOfWork, Authorizati
                 .item(assembler.toAttributeMap(authorization, nextVersion));
 
         if (currentVersion == null) {
-            putBuilder.conditionExpression("attribute_not_exists(recurrenceUuid)");
+            putBuilder.conditionExpression("attribute_not_exists(requestId)");
             return TransactWriteItem.builder().put(putBuilder.build()).build();
         }
 
@@ -141,6 +178,28 @@ public class DynamoDbCommandUnitOfWork implements CommandUnitOfWork, Authorizati
                 .expressionAttributeNames(Map.of("#ver", "version"))
                 .expressionAttributeValues(Map.of(":expectedVersion", AttributeValue.fromN(currentVersion.toString())));
         return TransactWriteItem.builder().put(putBuilder.build()).build();
+    }
+
+    private void appendSiblingConditionChecks(List<TransactWriteItem> items, List<Authorization> unchangedSiblings) {
+        if (unchangedSiblings == null || unchangedSiblings.isEmpty()) {
+            return;
+        }
+        for (Authorization sibling : unchangedSiblings) {
+            if (sibling.version() == null) {
+                continue;
+            }
+            ConditionCheck check = ConditionCheck.builder()
+                    .tableName(tableNames.stateTableName())
+                    .key(Map.of(
+                            "recurrenceUuid", AttributeValue.fromS(sibling.recurrenceUuid().toString()),
+                            "requestId", AttributeValue.fromS(sibling.sortKeyValue())
+                    ))
+                    .conditionExpression("#ver = :expectedVersion")
+                    .expressionAttributeNames(Map.of("#ver", "version"))
+                    .expressionAttributeValues(Map.of(":expectedVersion", AttributeValue.fromN(sibling.version().toString())))
+                    .build();
+            items.add(TransactWriteItem.builder().conditionCheck(check).build());
+        }
     }
 
     private TransactWriteItem buildEventPutItem(AuthorizationEvent event) {

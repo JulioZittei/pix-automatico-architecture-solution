@@ -7,6 +7,7 @@ public record ReceiverCancellationCommandDto(
         String senderIspb,
         String cancellationId,
         String recurrenceId,
+        String requestId,
         String cancellationReason,
         String cancelerDocument,
         Instant canceledAt

@@ -6,6 +6,7 @@ import java.time.Instant;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record CommandResultResponse(
+        String productType,
         String recurrenceId,
         String recurrenceUuid,
         String accountUuid,
@@ -21,4 +22,3 @@ public record CommandResultResponse(
         Instant canceledAt
 ) {
 }
-

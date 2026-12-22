@@ -1,12 +1,23 @@
 package br.com.anybank.pixautomatico.commandservice.infrastructure.config;
 
 import br.com.anybank.pixautomatico.command.application.AcknowledgeAuthorizationCommandService;
+import br.com.anybank.pixautomatico.command.application.AuthorizationCommandUseCaseFactory;
 import br.com.anybank.pixautomatico.command.application.CancelAuthorizationCommandService;
 import br.com.anybank.pixautomatico.command.application.ConfirmAuthorizationCommandService;
+import br.com.anybank.pixautomatico.command.application.DdaCancelAuthorizationCommandService;
+import br.com.anybank.pixautomatico.command.application.DdaCreateAuthorizationCommandService;
+import br.com.anybank.pixautomatico.command.application.EmprestimoCancelAuthorizationCommandService;
+import br.com.anybank.pixautomatico.command.application.EmprestimoCreateAuthorizationCommandService;
 import br.com.anybank.pixautomatico.command.application.ExpireAuthorizationCommandService;
 import br.com.anybank.pixautomatico.command.application.ReceiveAuthorizationRequestCommandService;
 import br.com.anybank.pixautomatico.command.application.RejectAuthorizationCommandService;
+import br.com.anybank.pixautomatico.command.application.SeguroCancelAuthorizationCommandService;
+import br.com.anybank.pixautomatico.command.application.SeguroCreateAuthorizationCommandService;
 import br.com.anybank.pixautomatico.command.application.UpsertQrCodeAuthorizationCommandService;
+import br.com.anybank.pixautomatico.command.application.CancelAuthorizationByPayerUseCase;
+import br.com.anybank.pixautomatico.command.application.ConfirmAuthorizationUseCase;
+import br.com.anybank.pixautomatico.command.application.CreateAuthorizationUseCase;
+import br.com.anybank.pixautomatico.command.application.RejectAuthorizationUseCase;
 import br.com.anybank.pixautomatico.command.infrastructure.messaging.OutboundMessageFactory;
 import br.com.anybank.pixautomatico.command.infrastructure.persistence.AuthorizationPersistenceEntityAssembler;
 import br.com.anybank.pixautomatico.command.infrastructure.persistence.AuthorizationPersistenceEntityDisassembler;
@@ -27,6 +38,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.time.Clock;
+import java.util.List;
 
 @Configuration
 public class CommandWiringConfig {
@@ -134,6 +146,33 @@ public class CommandWiringConfig {
     }
 
     @Bean
+    public DdaCreateAuthorizationCommandService ddaCreateAuthorizationCommandService(
+            Authorizations authorizations,
+            CommandUnitOfWork unitOfWork,
+            Clock clock
+    ) {
+        return new DdaCreateAuthorizationCommandService(authorizations, unitOfWork, clock);
+    }
+
+    @Bean
+    public SeguroCreateAuthorizationCommandService seguroCreateAuthorizationCommandService(
+            Authorizations authorizations,
+            CommandUnitOfWork unitOfWork,
+            Clock clock
+    ) {
+        return new SeguroCreateAuthorizationCommandService(authorizations, unitOfWork, clock);
+    }
+
+    @Bean
+    public EmprestimoCreateAuthorizationCommandService emprestimoCreateAuthorizationCommandService(
+            Authorizations authorizations,
+            CommandUnitOfWork unitOfWork,
+            Clock clock
+    ) {
+        return new EmprestimoCreateAuthorizationCommandService(authorizations, unitOfWork, clock);
+    }
+
+    @Bean
     public ConfirmAuthorizationCommandService confirmAuthorizationCommandService(
             Authorizations authorizations,
             CommandUnitOfWork unitOfWork,
@@ -164,6 +203,48 @@ public class CommandWiringConfig {
     }
 
     @Bean
+    public DdaCancelAuthorizationCommandService ddaCancelAuthorizationCommandService(
+            Authorizations authorizations,
+            CommandUnitOfWork unitOfWork,
+            Clock clock
+    ) {
+        return new DdaCancelAuthorizationCommandService(authorizations, unitOfWork, clock);
+    }
+
+    @Bean
+    public SeguroCancelAuthorizationCommandService seguroCancelAuthorizationCommandService(
+            Authorizations authorizations,
+            CommandUnitOfWork unitOfWork,
+            Clock clock
+    ) {
+        return new SeguroCancelAuthorizationCommandService(authorizations, unitOfWork, clock);
+    }
+
+    @Bean
+    public EmprestimoCancelAuthorizationCommandService emprestimoCancelAuthorizationCommandService(
+            Authorizations authorizations,
+            CommandUnitOfWork unitOfWork,
+            Clock clock
+    ) {
+        return new EmprestimoCancelAuthorizationCommandService(authorizations, unitOfWork, clock);
+    }
+
+    @Bean
+    public AuthorizationCommandUseCaseFactory authorizationCommandUseCaseFactory(
+            List<CreateAuthorizationUseCase> createUseCases,
+            List<CancelAuthorizationByPayerUseCase> cancelUseCases,
+            List<ConfirmAuthorizationUseCase> confirmUseCases,
+            List<RejectAuthorizationUseCase> rejectUseCases
+    ) {
+        return new AuthorizationCommandUseCaseFactory(
+                createUseCases,
+                cancelUseCases,
+                confirmUseCases,
+                rejectUseCases
+        );
+    }
+
+    @Bean
     public AcknowledgeAuthorizationCommandService acknowledgeAuthorizationCommandService(
             Authorizations authorizations,
             CommandUnitOfWork unitOfWork,
@@ -186,4 +267,3 @@ public class CommandWiringConfig {
         return value != null && !value.isBlank();
     }
 }
-

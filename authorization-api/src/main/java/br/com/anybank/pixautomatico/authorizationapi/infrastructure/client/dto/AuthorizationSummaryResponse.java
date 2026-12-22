@@ -8,8 +8,10 @@ import java.time.LocalDate;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record AuthorizationSummaryResponse(
+        String productType,
         String recurrenceId,
         String recurrenceUuid,
+        String requestId,
         Integer journey,
         String status,
         String frequency,

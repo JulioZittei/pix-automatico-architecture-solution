@@ -80,6 +80,7 @@ class InboundSqsMessageListenersTest {
                   "senderIspb": "12345678",
                   "cancellationId": "IC1234567820260501ABCDEFGHIJK",
                   "recurrenceId": "RR1234567820260501ABCDEFGHIJK",
+                  "requestId": "SC1234567820260501ABCDEFGHIJK",
                   "cancellationReason": "SLCR",
                   "canceler": {"document": "11222333000181"},
                   "canceledAt": "2026-05-02T10:00:00Z"

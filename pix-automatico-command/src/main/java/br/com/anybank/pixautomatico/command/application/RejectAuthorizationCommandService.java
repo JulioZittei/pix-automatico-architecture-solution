@@ -14,8 +14,10 @@ import br.com.anybank.pixautomatico.domain.model.authorization.OutboundDestinati
 import br.com.anybank.pixautomatico.domain.model.commons.DeterministicUuid;
 import br.com.anybank.pixautomatico.domain.model.commons.IdempotencyKey;
 import br.com.anybank.pixautomatico.domain.model.commons.JourneyType;
+import br.com.anybank.pixautomatico.domain.model.commons.ProductType;
 import br.com.anybank.pixautomatico.domain.model.commons.RecurrenceId;
 import br.com.anybank.pixautomatico.domain.model.commons.RejectionReason;
+import br.com.anybank.pixautomatico.domain.model.commons.RequestId;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -26,17 +28,24 @@ import java.util.UUID;
 @Slf4j
 @ApplicationService
 @RequiredArgsConstructor
-public class RejectAuthorizationCommandService {
+public class RejectAuthorizationCommandService implements RejectAuthorizationUseCase {
 
     private final Authorizations authorizations;
     private final CommandUnitOfWork unitOfWork;
     private final OutboundMessageFactory messageFactory;
     private final Clock clock;
 
+    @Override
+    public ProductType supportedProductType() {
+        return ProductType.PIX_AUTOMATICO;
+    }
+
+    @Override
     public CommandExecutionResult<AuthorizationCommandOutput> execute(RejectAuthorizationInput input) {
         FieldValidations.requireNonNull(input, "input");
         IdempotencyKey idempotencyKey = new IdempotencyKey(input.idempotencyKey());
         RecurrenceId recurrenceId = new RecurrenceId(input.recurrenceId());
+        RequestId requestId = new RequestId(FieldValidations.requireNonBlank(input.requestId(), "requestId"));
         Integer journeyNumber = FieldValidations.requireNonNull(input.journey(), "journey");
         JourneyType expectedJourney = JourneyType.fromNumber(journeyNumber);
         RejectionReason reason = RejectionReason.fromCode(input.rejectionReason());
@@ -44,7 +53,7 @@ public class RejectAuthorizationCommandService {
 
         return unitOfWork.executeIdempotent(recurrenceUuid, idempotencyKey, input, () -> {
             Instant now = Instant.now(clock);
-            Authorization authorization = authorizations.ofId(recurrenceId)
+            Authorization authorization = authorizations.ofRecurrenceAndRequestId(recurrenceId, requestId.value())
                     .orElseThrow(() -> new AuthorizationNotFoundException(recurrenceId.value()));
 
             authorization.reject(reason, expectedJourney, now);
@@ -55,7 +64,7 @@ public class RejectAuthorizationCommandService {
                     null,
                     reason.name()
             );
-            log.info("Rejected authorization recurrenceId={} reason={}", recurrenceId, reason);
+            log.info("Rejected authorization recurrenceId={} requestId={} reason={}", recurrenceId, requestId, reason);
             return CommandOutcome.stateAndEvent(
                     authorization,
                     "AUTHORIZATION_REJECTED_BY_PAYER",
@@ -68,4 +77,3 @@ public class RejectAuthorizationCommandService {
         });
     }
 }
-

@@ -62,9 +62,14 @@ A solução combina **Arquitetura Hexagonal (Ports & Adapters)**, **DDD Tático*
 ### Modelagem DynamoDB (Chaves UUID Determinísticas)
 1. **`pix-authorizations-state` (Fonte da Verdade / Máquina de Estados)**
    - **PK (`recurrenceUuid`)**: `UUID.nameUUIDFromBytes` de `recurrenceId`.
-   - **SK (`recurrenceId`)**: identificador original da recorrência (`RR...`/`RN...`, 29 caracteres). `accountUuid` (`UUID.nameUUIDFromBytes` de `"${branch}:${accountNumber}"`) é atributo comum. Leituras por id usam `GetItem` O(1).
+   - **SK (`requestId`)**: `SC...` (solicitação da Jornada 1) ou `IS...` (`StatusInformationId` gerado a cada leitura de QR Code nas Jornadas 2–4 e na criação de `DDA`/`SEGURO`/`EMPRESTIMO`). `recurrenceId` e `accountUuid` são atributos comuns.
+   - **Regras de linhas por recorrência**:
+     - **Jornada 1**: apenas **uma** solicitação `PENDING` por vez. Nova solicitação enquanto houver outra pendente/ativa é rejeitada com `AM05`; após o recebedor cancelar a anterior, a nova é inserida como outra linha (histórico preservado).
+     - **QR Code**: **linha única**. Cada releitura gera um novo `IS...` e o `DynamoDbCommandUnitOfWork` faz `Delete(IS antigo) + Put(IS novo) + evento Outbox` em um único `TransactWriteItems`; cada leitura alimenta o Data Mesh.
+     - Apenas um contrato pode ser ativado (`CONFIRMED`). Se uma solicitação J1 estiver `PENDING` e outra jornada for ativada, o recebedor cancela a J1 (`SLCR` com `requestId`).
+   - Sem `requestId`, a consulta retorna o item canônico da partição; com `?requestId=` retorna a linha exata (`GetItem` O(1)).
    - **Sem `receiverAckStatus`**: a ciência do recebedor é registrada como **evento**, não como coluna de estado.
-   - **GSI (`gsi-payer-status`)**: PK = `payerDocument`, SK = `gsiStatusSortKey` (`"${status}#${recurrenceUuid}"`).
+   - **GSI (`gsi-payer-status`)**: PK = `payerDocument`, SK = `gsiStatusSortKey` (`"${status}#${recurrenceUuid}#${requestId}"`).
    - **GSI Esparso (`gsi-status-expiration`)**: PK = `status` (`S`), SK = `requestExpiresAtEpochMillis` (`N`) — indexa autorizações com prazo de expiração para varredura eficiente do job agendado.
 2. **`pix-authorization-events` (Eventos / Outbox / Idempotência)**
    - **PK (`recurrenceUuid`)**: `UUID.nameUUIDFromBytes` de `recurrenceId`.
@@ -167,10 +172,10 @@ Todas as rotas `POST` exigem o header `Idempotency-Key` (máx. 64 caracteres). E
 | Método | Rota | Descrição | Sucesso | Erros |
 |---|---|---|---|---|
 | `GET` | `/v1/payers/{payerDocument}/authorizations?status=PENDING` | Lista autorizações do pagador filtradas opcionalmente por status | `200 OK` | `400` |
-| `GET` | `/v1/authorizations/{recurrenceId}` | Consulta detalhes completos da autorização por `recurrenceId` | `200 OK` | `400`, `404` |
+| `GET` | `/v1/authorizations/{recurrenceId}?requestId=` | Consulta o item canônico da recorrência ou, com `requestId` (`SC...`/`IS...`), a linha exata | `200 OK` | `400`, `404` |
 | `POST` | `/v1/authorizations` | Registra ou atualiza leitura de QR Code (`journey` ∈ `2, 3, 4` no payload) | `201 Created` | `400`, `409`, `422` |
-| `POST` | `/v1/authorizations/{recurrenceId}/confirm` | Confirma/efetiva autorização `PENDING` (`journey` ∈ `1, 2, 3, 4` no payload) | `200 OK` | `400`, `404`, `409`, `422` |
-| `POST` | `/v1/authorizations/{recurrenceId}/reject` | Rejeita solicitação `PENDING` (`journey: 1` e `AP13`/`AP14` no payload) | `200 OK` | `400`, `404`, `409`, `422` |
+| `POST` | `/v1/authorizations/{recurrenceId}/confirm` | Confirma/efetiva autorização `PENDING` (`requestId` obrigatório: `SC...` na J1 ou `IS...` da última leitura do QR Code; `journey` ∈ `1..4`) | `200 OK` | `400`, `404`, `409`, `422` |
+| `POST` | `/v1/authorizations/{recurrenceId}/reject` | Rejeita solicitação `PENDING` (`requestId` `SC...` obrigatório, `journey: 1` e `AP13`/`AP14`) | `200 OK` | `400`, `404`, `409`, `422` |
 | `POST` | `/v1/authorizations/{recurrenceId}/cancel` | Cancela autorização pelo pagador (`200 OK` idempotente se já `CANCELED`; `404` se inexistente) | `200 OK` | `400`, `404`, `409`, `422` |
 
 ### Exemplos de Payloads Públicos
@@ -201,6 +206,7 @@ Todas as rotas `POST` exigem o header `Idempotency-Key` (máx. 64 caracteres). E
 - **Confirmação Unificada (`POST /v1/authorizations/{recurrenceId}/confirm`)** — Retorna `200 OK`:
 ```json
 {
+  "requestId": "IS8765432120260501QRSCAN0001",
   "journey": 2,
   "payerMunicipalityCode": "3550308"
 }
@@ -208,6 +214,7 @@ Todas as rotas `POST` exigem o header `Idempotency-Key` (máx. 64 caracteres). E
 - **Rejeição (`POST /v1/authorizations/{recurrenceId}/reject`)** — Retorna `200 OK`:
 ```json
 {
+  "requestId": "SC1234567820260501REQ00000001",
   "journey": 1,
   "rejectionReason": "AP13"
 }
@@ -218,6 +225,7 @@ Todas as rotas `POST` exigem o header `Idempotency-Key` (máx. 64 caracteres). E
   "recurrenceId": "RR1234567820260501ABCDEFGHIJK",
   "recurrenceUuid": "a290b9a9-2437-3667-9c1d-4d0cb7305638",
   "accountUuid": "8411f16a-66b1-3c39-a772-975d241c695a",
+  "requestId": "IS8765432120260501QRSCAN0001",
   "journey": 2,
   "status": "PENDING",
   "updatedAt": "2026-05-01T12:00:00Z"

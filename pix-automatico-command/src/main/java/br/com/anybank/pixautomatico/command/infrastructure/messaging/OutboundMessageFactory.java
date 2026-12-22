@@ -27,7 +27,7 @@ public class OutboundMessageFactory {
     public String createRequestAcceptedJson(Authorization authorization, Instant now) {
         Ispb sender = authorization.payer().ispb();
         AuthorizationResponseMessage message = baseAcceptedBuilder(authorization, sender, now)
-                .originalMessageReferenceId(authorization.requestIdValue())
+                .originalMessageReferenceId(authorization.solicitationRequestIdValue())
                 .mandateStatus(MandateStatus.PDNG.name())
                 .build();
         return jsonMapper.writeValueAsString(message);
@@ -35,7 +35,12 @@ public class OutboundMessageFactory {
 
     public String createUserConfirmedJson(Authorization authorization, Instant now) {
         Ispb sender = authorization.payer().ispb();
+        String statusInfoId = authorization.confirmationStatusInformationIdValue() != null
+                ? authorization.confirmationStatusInformationIdValue()
+                : StatusInformationId.generate(sender, now).value();
         AuthorizationResponseMessage message = baseAcceptedBuilder(authorization, sender, now)
+                .statusInformationId(statusInfoId)
+                .originalMessageReferenceId(authorization.solicitationRequestIdValue())
                 .mandateStatus(MandateStatus.CFDB.name())
                 .journey(authorization.journey().number())
                 .payerMunicipalityCode(authorization.payerMunicipalityCodeValue())
@@ -51,7 +56,7 @@ public class OutboundMessageFactory {
                 .senderIspb(sender.value())
                 .createdAt(now)
                 .statusInformationId(StatusInformationId.generate(sender, now).value())
-                .originalMessageReferenceId(authorization.requestIdValue())
+                .originalMessageReferenceId(authorization.solicitationRequestIdValue())
                 .recurrenceId(authorization.id().value())
                 .accepted(false)
                 .rejectionReason(reason.name())

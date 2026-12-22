@@ -9,7 +9,6 @@ public record Payer(Document document, PayerAccount account, Ispb ispb) {
     public Payer {
         FieldValidations.requireNonNull(document, "payer.document", RejectionReason.AP01);
         FieldValidations.requireNonNull(account, "payer.account", RejectionReason.AC01);
-        FieldValidations.requireNonNull(ispb, "payer.ispb", RejectionReason.CH16);
     }
 
     public String documentValue() {
@@ -25,11 +24,10 @@ public record Payer(Document document, PayerAccount account, Ispb ispb) {
     }
 
     public String ispbValue() {
-        return ispb.value();
+        return ispb == null ? null : ispb.value();
     }
 
     public UUID accountUuid() {
         return DeterministicUuid.fromPayerAccount(account);
     }
 }
-
